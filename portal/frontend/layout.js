@@ -833,7 +833,8 @@ const LayoutEditor = (() => {
           </div>
           <div class=group><div class=grouptitle>Elements</div>
             <select id=lay-ellist size=8 style="min-height:120px"></select>
-            <div class=hint>Click an element to select it.</div>
+            <div class=row style="margin-top:6px"><button id=lay-elup title="Move up (paints earlier, behind)">↑</button><button id=lay-eldown title="Move down (paints later, on top)">↓</button></div>
+            <div class=hint>Click an element to select it. Order sets paint order - later elements draw on top.</div>
           </div>
           <div class=group><div class=grouptitle>Board rotation</div>
             <div class=hint>The destination's board pages (via/dest per page, set in the Destinations tab) rotate on the boards every few seconds. Pick a board tab to arrange that page's layout - each page can look different. New elements land on the selected tab.</div>
@@ -980,6 +981,18 @@ const LayoutEditor = (() => {
       ed.sel = parseInt(e.target.value, 10);
       drawEditor(); renderProps();
     };
+    const moveEl = (dir) => {
+      if (!ed || !ed.lay) return;
+      const els = ed.lay.elements || [];
+      const i = ed.sel, j = i + dir;
+      if (i < 0 || j < 0 || j >= els.length) return;
+      const [el] = els.splice(i, 1);
+      els.splice(j, 0, el);
+      ed.sel = j;
+      updateStatus(); drawEditor(); renderProps();
+    };
+    document.getElementById("lay-elup").onclick = () => moveEl(-1);
+    document.getElementById("lay-eldown").onclick = () => moveEl(1);
     document.getElementById("lay-seconds").addEventListener("input", syncPageSeconds);
     document.getElementById("lay-overflow").addEventListener("change", syncOverflow);
     document.getElementById("lay-fitbtn").onclick = () => {
