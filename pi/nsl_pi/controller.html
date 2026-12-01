@@ -627,13 +627,17 @@ function listHtml(items, sel, label) {
 /* live board frame: the exact pixels nsl-display is pushing to the sign,
    served by /api/board.png at the board's native resolution (240x40).
    Drawn 1:1 into #board so the faceplate shows exactly what's on the
-   display; holds the last frame on error. Only the board is pixels -
-   menus and readouts stay normal text. */
+   display. The canvas element is created once and reused: recreating it
+   every poll would flash a blank frame while the PNG loads. Out-of-order
+   arrivals are dropped (sequence guard) and errors hold the last frame.
+   Only the board is pixels - menus and readouts stay normal text. */
 const boardImg = new Image();
+let boardSeq = 0;
 function loadBoard() {
-  const cv = document.getElementById("board");
-  if (!cv) return;
+  if (!document.getElementById("board")) return;
+  const my = ++boardSeq;
   boardImg.onload = () => {
+    if (my !== boardSeq) return;  // a newer poll already superseded this one
     const el = document.getElementById("board");
     if (!el) return;
     if (el.width !== boardImg.naturalWidth || el.height !== boardImg.naturalHeight) {
@@ -646,7 +650,23 @@ function loadBoard() {
   };
   boardImg.onerror = () => { /* hold last frame, like the boards do */ };
   boardImg.src = "/api/board.png?output=front&t=" + Date.now();
-};
+}
+/* show the board canvas (creating it once) and refresh the code readout
+   in place - no innerHTML rebuild, so no blank flash between polls */
+function showBoard(code, insTag) {
+  if (!document.getElementById("board")) {
+    screen.innerHTML = `<canvas id="board" width="240" height="40"></canvas><div class="codebar"></div>`;
+  }
+  const cb = screen.querySelector(".codebar");
+  if (cb) cb.textContent = code + insTag;
+  loadBoard();
+}
+/* the frame moves faster than state (departure seconds tick every 1 s,
+   flashers blink): poll it on its own fast ticker so 1 s dynamics
+   animate instead of aliasing to a frozen phase. State still polls at 2 s. */
+setInterval(() => {
+  if (state.mode === "view" && !document.hidden) loadBoard();
+}, 500);
 
 /* ---------- render ---------- */
 function render() {
@@ -804,9 +824,8 @@ function renderScreen() {
   // main screen: the live board frame at native resolution (240x40) -
   // exactly what nsl-display is pushing to the sign. Only the board is
   // pixels; the code readout underneath stays normal text.
-  const insTag = ins && ins.destination ? ` +${esc(ins.destination.code || "INS")}` : "";
-  screen.innerHTML = `<canvas id="board" width="240" height="40"></canvas><div class="codebar">${esc(code)}${insTag}</div>`;
-  loadBoard();
+  const insTag = ins && ins.destination ? (" +" + (ins.destination.code || "INS")) : "";
+  showBoard(code, insTag);
 }
 
 /* ---------- actions (logic unchanged) ---------- */
