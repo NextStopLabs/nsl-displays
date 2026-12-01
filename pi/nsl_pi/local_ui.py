@@ -85,6 +85,58 @@ def api_debug_png(output: str = "front"):
     return FileResponse(p, media_type="image/png")
 
 
+def _local_outputs() -> list[dict]:
+    """Enabled local-transport display outputs (what this Pi drives)."""
+    c = get_core()
+    try:
+        con = _db_connect(c.controller_db, row_factory=_Row)
+        rows = [dict(r) for r in con.execute("SELECT * FROM display_outputs")]
+        con.close()
+    except Exception:
+        rows = []
+    return [r for r in rows if r.get("enabled", 1) and (r.get("transport") or "local") == "local"]
+
+
+@app.get("/api/board.png")
+def api_board_png(output: str = "front"):
+    """Exact frame the boards are showing, at native resolution.
+
+    Renders the current Core snapshot through the same code path as
+    nsl-display (render_output_frame) and snaps it to sharp on/off LED
+    pixels (any lit pixel becomes full amber, rest pure black). The
+    faceplate preview therefore shows exactly what the physical sign
+    shows. No-store: the frame moves with scroll/page rotation.
+    """
+    import re
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", output or ""):
+        raise HTTPException(400, "bad output name")
+    from fastapi.responses import Response
+    from nsl_pi.display_driver import frame_to_mono, render_output_frame
+    outs = _local_outputs()
+    if not outs:
+        raise HTTPException(404, "no local outputs configured")
+    out = next((o for o in outs if o.get("display_name") == output
+                or o.get("program_display") == output), None)
+    if out is None:
+        # prefer the front board, else whatever this Pi drives
+        out = next((o for o in outs if o.get("display_name") == "front"
+                    or o.get("program_display") == "front"), outs[0])
+    c = get_core()
+    try:
+        snap = c.display_snapshot()
+    except Exception as e:
+        raise HTTPException(500, f"no state ({e})")
+    try:
+        frame = render_output_frame(snap, out)
+    except Exception as e:
+        raise HTTPException(500, f"render failed ({e})")
+    frame = frame_to_mono(frame)
+    buf = io.BytesIO()
+    frame.save(buf, format="PNG")
+    return Response(buf.getvalue(), media_type="image/png",
+                    headers={"Cache-Control": "no-store"})
+
+
 def _core() -> Core:
     base = os.environ.get("NSL_BASE", "/var/lib/nsl")
     db = os.path.join(base, "controller.db")

@@ -565,15 +565,32 @@ function dclip(s, maxW, size, bold) {
   while (s.length && dtxtW(s + "…", size, bold) > maxW) s = s.slice(0, -1);
   return s + "…";
 }
-/* windowed 4-row list drawn into the LED grid; selection is an amber wash */
+/* windowed 4-row list drawn into the LED grid; the selection is a solid
+   amber wash with black text (true 1-bit invert, survives thresholding) */
 function drows(items, sel, label, y0, size) {
   const rowH = size + 3;
   for (let i = 0; i < items.length; i++) {
     const y = y0 + i * rowH;
-    if (i === sel) { dg.fillStyle = "rgba(255,178,28,.25)"; dg.fillRect(0, y, DOT_W, rowH); }
+    if (i === sel) { dg.fillStyle = AMBER; dg.fillRect(0, y, DOT_W, rowH); }
     dtxt((i === sel ? ">" : " ") + " " + dclip(label(items[i]), DOT_W - 12, size), 2, y,
-      { size: size, colour: i === sel ? SELC : AMBER });
+      { size: size, colour: i === sel ? DOTBG : AMBER });
   }
+}
+/* snap the menu canvas to sharp on/off LED pixels: anything lit becomes
+   full amber, everything else the black background. Kills the
+   anti-aliased grey fringe from vector text so every LED is a crisp
+   square with no in-between. */
+function dsharp(ctx, w, h) {
+  const id = ctx.getImageData(0, 0, w, h), px = id.data;
+  for (let i = 0; i < px.length; i += 4) {
+    if (px[i] > 24 || px[i + 1] > 24 || px[i + 2] > 24) {
+      px[i] = 255; px[i + 1] = 176; px[i + 2] = 0;
+    } else {
+      px[i] = 6; px[i + 1] = 5; px[i + 2] = 5;
+    }
+    px[i + 3] = 255;
+  }
+  ctx.putImageData(id, 0, 0);
 }
 
 /* ---------- scale the faceplate to fit ---------- */
@@ -744,6 +761,9 @@ function listHtml(items, sel, label) {
 /* ---------- render ---------- */
 function render() {
   renderScreen();
+  // the dots grid is drawn with vector text: snap it to sharp on/off
+  // LED pixels every frame
+  dsharp(dg, DOT_W, DOT_H);
   paintKeys();
 }
 

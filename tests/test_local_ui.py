@@ -35,10 +35,35 @@ def test_controller_page_and_browse():
     r = c.get("/controller")
     assert r.status_code == 200
     assert "Destination Controller" in r.text
+    assert 'id="board"' in r.text  # live board frame canvas (native 240x40)
+    assert "/api/board.png" in r.text
     b = c.get("/api/browse")
     assert b.status_code in (200, 500)  # 500 only if no controller.db present
     if b.status_code == 200:
         assert "services" in b.json()
+
+
+def test_board_png_validation_and_blank_frame(tmp_path, monkeypatch):
+    from nsl_pi import local_ui as _lui
+    from nsl_pi.store import init_controller_db
+    c = TestClient(app, raise_server_exceptions=False)
+    assert c.get("/api/board.png", params={"output": "bad name!"}).status_code == 400
+    monkeypatch.setenv("NSL_BASE", str(tmp_path))
+    _lui.CORE = None
+    try:
+        init_controller_db(str(tmp_path / "controller.db"))
+        _lui.CORE = None
+        r = c.get("/api/board.png")
+        assert r.status_code == 200, r.text
+        assert r.headers["content-type"] == "image/png"
+        assert r.headers.get("cache-control") == "no-store"
+        from PIL import Image as _Image
+        import io as _io
+        img = _Image.open(_io.BytesIO(r.content))
+        assert img.size == (240, 40)  # native front-board resolution
+        assert set(img.convert("RGB").getdata()) <= {(255, 176, 0), (0, 0, 0)}
+    finally:
+        _lui.CORE = None
 
 
 def test_identity_validation_and_success(tmp_path, monkeypatch):

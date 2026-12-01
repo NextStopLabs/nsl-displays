@@ -169,15 +169,21 @@
       z-index: 5;
     }
 
-    /* simulated dot-matrix: one low-res canvas stretched with pixelated
-       rendering, so each LED is a crisp square with no gaps */
+    /* simulated dot-matrix: low-res canvases stretched with pixelated
+       rendering, so each LED is a crisp square with no gaps. #dots is the
+       156x55 menu/entry grid; #board shows the live board frame at its
+       native resolution (240x40 front); #strip is the code readout. */
     .display canvas {
+      position: absolute;
+      left: 0;
+      top: 0;
       width: 100%;
-      height: 100%;
-      display: block;
       image-rendering: pixelated;
       image-rendering: crisp-edges;
     }
+    #dots { height: 100%; }
+    #board { height: auto; }
+    #strip { top: auto; bottom: 0; height: auto; }
 
     .hv-route {
       position: absolute;
@@ -480,7 +486,7 @@
           <span class="hv-model">NC1</span>
         </div>
 
-        <div class="display" id="screen"><canvas id="dots" width="156" height="55"></canvas></div>
+        <div class="display" id="screen"><canvas id="dots" width="156" height="55"></canvas><canvas id="board" width="240" height="40" style="display:none"></canvas><canvas id="strip" width="156" height="12" style="display:none"></canvas></div>
 
         <!-- key legends -->
         <span class="hv-abc" style="left:435px;top:75px;">ABC</span>
@@ -574,15 +580,62 @@ function dclip(s, maxW, size, bold) {
   while (s.length && dtxtW(s + "…", size, bold) > maxW) s = s.slice(0, -1);
   return s + "…";
 }
-/* windowed 4-row list drawn into the LED grid; selection is an amber wash */
+/* windowed 4-row list drawn into the LED grid; the selection is a solid
+   amber wash with black text (true 1-bit invert, survives thresholding) */
 function drows(items, sel, label, y0, size) {
   const rowH = size + 3;
   for (let i = 0; i < items.length; i++) {
     const y = y0 + i * rowH;
-    if (i === sel) { dg.fillStyle = "rgba(255,178,28,.25)"; dg.fillRect(0, y, DOT_W, rowH); }
+    if (i === sel) { dg.fillStyle = AMBER; dg.fillRect(0, y, DOT_W, rowH); }
     dtxt((i === sel ? ">" : " ") + " " + dclip(label(items[i]), DOT_W - 12, size), 2, y,
-      { size: size, colour: i === sel ? SELC : AMBER });
+      { size: size, colour: i === sel ? DOTBG : AMBER });
   }
+}
+/* snap a menu canvas to sharp on/off LED pixels: anything lit becomes
+   full amber, everything else the black background. Kills the
+   anti-aliased grey fringe from vector text so every LED is a crisp
+   square with no in-between. */
+function dsharp(ctx, w, h) {
+  const id = ctx.getImageData(0, 0, w, h), px = id.data;
+  for (let i = 0; i < px.length; i += 4) {
+    if (px[i] > 24 || px[i + 1] > 24 || px[i + 2] > 24) {
+      px[i] = 255; px[i + 1] = 176; px[i + 2] = 0;
+    } else {
+      px[i] = 6; px[i + 1] = 5; px[i + 2] = 5;
+    }
+    px[i + 3] = 255;
+  }
+  ctx.putImageData(id, 0, 0);
+}
+/* live board frame: the exact pixels nsl-display is pushing to the
+   front sign, served by /api/board.png at the board's native
+   resolution (240x40). Drawn 1:1 into #board so the faceplate shows
+   exactly what's on the display; holds the last frame on error. */
+const board = document.getElementById("board");
+const bg2d = board.getContext("2d");
+bg2d.imageSmoothingEnabled = false;
+const strip = document.getElementById("strip");
+const sg = strip.getContext("2d");
+sg.imageSmoothingEnabled = false;
+const boardImg = new Image();
+boardImg.onload = () => {
+  if (board.width !== boardImg.naturalWidth || board.height !== boardImg.naturalHeight) {
+    board.width = boardImg.naturalWidth; board.height = boardImg.naturalHeight;
+  }
+  bg2d.fillStyle = DOTBG; bg2d.fillRect(0, 0, board.width, board.height);
+  bg2d.drawImage(boardImg, 0, 0);
+};
+boardImg.onerror = () => { /* hold last frame, like the boards do */ };
+function loadBoard() { boardImg.src = "/api/board.png?output=front&t=" + Date.now(); }
+/* code readout strip under the board frame, same sharp 1-bit treatment */
+function drawStrip(text) {
+  sg.fillStyle = DOTBG; sg.fillRect(0, 0, strip.width, strip.height);
+  sg.fillStyle = AMBER; sg.font = '700 8px "DejaVu Sans", monospace';
+  sg.textBaseline = "middle"; sg.textAlign = "right";
+  let s = String(text == null ? "" : text);
+  while (s.length > 1 && sg.measureText(s).width > strip.width - 4) s = s.slice(0, -1);
+  sg.fillText(s, strip.width - 2, strip.height / 2 + 0.5);
+  dsharp(sg, strip.width, strip.height);
 }
 
 /* ---------- scale the faceplate to fit ---------- */
@@ -661,6 +714,10 @@ function listHtml(items, sel, label) {
 /* ---------- render ---------- */
 function render() {
   renderScreen();
+  // menus/entry screens draw into the dots grid with vector text: snap to
+  // sharp on/off LED pixels (the live board frame needs no thresholding,
+  // /api/board.png already serves it 1-bit)
+  if (dots.style.display !== "none") dsharp(dg, DOT_W, DOT_H);
   paintKeys();
 }
 
@@ -706,6 +763,9 @@ function renderScreen() {
   const msg = dest.name || dest.dest || svc.description || "No destination";
   const code = fmtCode(dest.code || svc.number || "");
   dcls();
+  // menus draw into the dots grid; the main view (end of function)
+  // swaps in the live board frame instead
+  dots.style.display = ""; board.style.display = "none"; strip.style.display = "none";
 
   if (state.mode === "code") {
     const entry = Array(MAX_CODE).fill("-").map((d,i) => state.code[i] || d).join("");
@@ -811,24 +871,13 @@ function renderScreen() {
     : (code + " \u00b7 D = type code \u00b7 I = insert page \u00b7 " + railTag + " \u00b7 \u25b2\u25bc = services");
   hint.textContent = depHint ? (depHint + " \u00b7 F = change \u00b7 " + baseHint) : (baseHint + " \u00b7 F = depart time");
 
-  // main screen on the LED grid: route number left, destination centred,
-  // code readout pinned bottom-right
-  const num = String(svc.number || "--");
-  const routeSize = num.length <= 2 ? 26 : num.length === 3 ? 20 : 14;
-  dtxt(dclip(num, 46, routeSize), 4, 10, {size: routeSize});
-  const depText = depHint || "";
-  const lines = splitDest(msg);
-  if (depText) {
-    dtxt(dclip(lines[0] || msg, 102, 9), 102, 6, {size: 9, align: "center"});
-    dtxt(dclip(depText, 102, 8, false), 102, 20, {size: 8, align: "center", bold: false});
-  } else if (lines.length > 1) {
-    dtxt(dclip(lines[0], 102, 9), 102, 6, {size: 9, align: "center"});
-    dtxt(dclip(lines[1], 102, 9), 102, 20, {size: 9, align: "center"});
-  } else {
-    dtxt(dclip(lines[0], 102, 10), 102, 12, {size: 10, align: "center"});
-  }
+  // main screen: the live board frame at native resolution (240x40),
+  // exactly what nsl-display is pushing to the sign, plus the code
+  // readout strip underneath
+  dots.style.display = "none"; board.style.display = ""; strip.style.display = "";
   const insTag = ins && ins.destination ? (" +" + (ins.destination.code || "INS")) : "";
-  dtxt(dclip(code + insTag, 148, 8), DOT_W - 4, 44, {size: 8, align: "right"});
+  drawStrip(code + insTag);
+  loadBoard();
 }
 
 /* ---------- actions (logic unchanged) ---------- */
