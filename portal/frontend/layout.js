@@ -236,6 +236,8 @@ const LayoutEditor = (() => {
     const box = document.getElementById("lay-boardtabs");
     if (!box || !ed) return;
     const ordered = orderedBoardPages();
+    const mv = document.getElementById("lay-tabmove");
+    if (mv) mv.style.display = ordered.length > 1 ? "" : "none";
     if (ordered.length <= 1) { box.innerHTML = `<span class=hint>Single board page.</span>`; return; }
     box.innerHTML = ordered.map((pg) =>
       `<button class="${ed.tab === pg.position ? "on" : ""}" data-btab="${pg.position}" title="Arrange board page ${pg.position}">P${pg.position}</button>`).join("");
@@ -837,8 +839,13 @@ const LayoutEditor = (() => {
             <div class=hint>Click an element to select it. Order sets paint order - later elements draw on top.</div>
           </div>
           <div class=group><div class=grouptitle>Board rotation</div>
-            <div class=hint>The destination's board pages (via/dest per page, set in the Destinations tab) rotate on the boards every few seconds. Pick a board tab to arrange that page's layout - each page can look different. New elements land on the selected tab.</div>
+            <div class=hint>The destination's board pages (via/dest per page, set in the Destinations tab) rotate on the boards every few seconds. Pick a board tab to arrange that page's layout - each page can look different. New elements land on the selected tab. Use ◀ ▶ to reorder the pages.</div>
             <div id=lay-boardtabs class=page-list></div>
+            <div class=row id=lay-tabmove style="margin-top:6px">
+              <button id=lay-tableft title="Move this board page earlier">◀</button>
+              <button id=lay-tabright title="Move this board page later">▶</button>
+              <span class=hint>Reorder pages</span>
+            </div>
             <div class=row>
               <div style="flex:0 0 80px"><label>Seconds</label><input id=lay-seconds class=page-seconds type=number min=1 step=1 value=3></div>
             </div>
@@ -933,8 +940,30 @@ const LayoutEditor = (() => {
         updateStatus(); drawEditor(); renderProps(); renderOverride();
       } catch (e) { document.getElementById("lay-err").textContent = String(e.message || e); }
     };
+    const moveBoardTab = async (dir) => {
+      if (!ed) return;
+      const box = document.getElementById("lay-err");
+      try {
+        const ordered = orderedBoardPages();
+        if (ordered.length < 2 || !ordered.every((p) => p.id)) throw new Error("Board pages need saving first.");
+        const idx = ordered.findIndex((p) => p.position === ed.tab);
+        const j = idx + dir;
+        if (idx < 0 || j < 0 || j >= ordered.length) return;
+        const ids = ordered.map((p) => p.id);
+        const t = ids[idx]; ids[idx] = ids[j]; ids[j] = t;
+        await apiFn(`/api/destinations/${did}/pages/order`, { method: "PUT", body: { order: ids } });
+        // swap the position values locally; per-page layouts stay with their
+        // page number, and the selected tab follows the moved page
+        const a = ordered[idx], b = ordered[j], tp = a.position;
+        a.position = b.position; b.position = tp;
+        if (box) box.textContent = "";
+        switchBoardTab(a.position);
+      } catch (e) { if (box) box.textContent = String(e.message || e); }
+    };
     document.getElementById("lay-load").onclick = doLoad;
     document.getElementById("lay-disp").onchange = doLoad;
+    document.getElementById("lay-tableft").onclick = () => moveBoardTab(-1);
+    document.getElementById("lay-tabright").onclick = () => moveBoardTab(1);
     document.getElementById("lay-close").onclick = () => { stop(); mount.innerHTML = ""; };
     document.getElementById("lay-autofit").onclick = () => {
       const d = disp(); fitScales();
