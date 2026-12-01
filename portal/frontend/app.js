@@ -752,13 +752,13 @@ function renderProgram() {
     <div class=row style="justify-content:flex-end"><button id=dup-close>Cancel</button><button id=dup-save class=primary value=default>Duplicate</button></div>
     </form></dialog>`;
 
-  // ---- Move board dialog (destination → another program, keeps stops/pages/layouts) ----
+  // ---- Move board dialog (destination → another service or program, keeps stops/pages/layouts) ----
   h += `<dialog id=mv-dialog><form method=dialog>
-    <h3 style="margin-top:0">Move board to another program</h3>
+    <h3 style="margin-top:0">Move board to another service or program</h3>
     <p class=hint id=mv-src style="margin:4px 0"></p>
     <div class=row><div class=col><label for=mv-program>Target program <span class=req>(required)</span></label><select id=mv-program></select></div>
     <div class=col><label for=mv-service>Target service</label><select id=mv-service></select></div></div>
-    <p class=hint style="margin:4px 0">No matching service? Pick “Same number as now (create if missing)”.</p>
+    <p class=hint id=mv-svc-hint style="margin:4px 0">No matching service? Pick “Same number as now (create if missing)”.</p>
     <div class=row><div style="flex:0 0 140px"><label for=mv-code>Code (1–8 digits) <span class=req>(required)</span></label><input id=mv-code maxlength=8 inputmode=numeric></div>
     <div style="align-self:end"><button id=mv-suggest type=button>Suggest</button></div></div>
     <p class=hint style="margin:4px 0">Stops and board pages move with it. Layouts follow displays matched by name (rescaled); layouts for missing displays are skipped.</p>
@@ -1047,30 +1047,58 @@ function renderProgram() {
       $("mv-service").innerHTML = mvSvcOptions(mvCache[tpid].services || [], preferSid || "");
     } catch (e) { $("mv-service").innerHTML = `<option value="">Could not load services</option>`; }
   };
+  const mvUpdateText = () => {
+    const found = findDest(mvDlg.dataset.did);
+    const tpid = $("mv-program").value;
+    const tname = tpid === p.id ? "this program" : ((S.programs || []).find((x) => x.id === tpid) || {}).name || "the target program";
+    if (found) {
+      $("mv-src").textContent = tpid === p.id
+        ? `Move ${found.d.code} ${found.d.name || ""} (service ${found.s.number}) with its stops, board pages and layouts to another service in this program.`
+        : `Move ${found.d.code} ${found.d.name || ""} (service ${found.s.number}) with its stops, board pages and layouts to ${tname}. It will leave this program.`;
+    }
+    const hint = $("mv-svc-hint");
+    if (hint) hint.textContent = tpid === p.id
+      ? `Pick a different service in this program (the board keeps its code).`
+      : `No matching service? Pick “Same number as now (create if missing)”.`;
+  };
   const mvSuggest = async () => {
     const tpid = $("mv-program").value;
     const code = $("mv-code").value.trim();
     if (!tpid) return;
+    // Same program + unchanged code is always fine (the board keeps its code).
+    if (tpid === p.id && code && code === (mvDlg.dataset.code || "")) { $("mv-err").textContent = ""; return; }
     try {
       const chk = await api(`/api/programs/${tpid}/destinations/check-code?code=${encodeURIComponent(code || "00000000")}`);
       if (!code || !chk.unique) $("mv-code").value = chk.suggestion || "";
       $("mv-err").textContent = "";
     } catch (e) { $("mv-err").textContent = String(e.message || e); }
   };
+  const mvSelectOtherService = () => {
+    const found = findDest(mvDlg.dataset.did);
+    if ($("mv-program").value !== p.id || !found) return;
+    const sel = $("mv-service").value;
+    if (!sel || sel === found.s.id) {
+      const firstOther = [...$("mv-service").options].find((o) => o.value && o.value !== found.s.id);
+      if (firstOther) $("mv-service").value = firstOther.value;
+    }
+  };
   const openMove = async (did) => {
     const found = findDest(did); if (!found) return;
     const others = (S.programs || []).filter((x) => x.id !== p.id);
-    if (!others.length) { err("Create a second program first - there is nowhere to move this board to."); return; }
-    $("mv-program").innerHTML = others.map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join("");
-    $("mv-src").textContent = `Move ${found.d.code} ${found.d.name || ""} (service ${found.s.number}) with its stops, board pages and layouts. It will leave this program.`;
-    $("mv-err").textContent = "";
+    $("mv-program").innerHTML = `<option value="${p.id}">This program — ${esc(p.name)}</option>` +
+      others.map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join("");
     mvDlg.dataset.did = did;
+    mvDlg.dataset.code = found.d.code;
+    mvDlg.dataset.srcSid = found.s.id;
+    $("mv-err").textContent = "";
     await mvRefreshServices($("mv-program").value, "");
+    mvSelectOtherService();
     $("mv-code").value = found.d.code;
+    mvUpdateText();
     await mvSuggest();
     (mvDlg.showModal ? mvDlg.showModal() : null);
   };
-  $("mv-program").onchange = async () => { await mvRefreshServices($("mv-program").value, ""); await mvSuggest(); };
+  $("mv-program").onchange = async () => { mvUpdateText(); await mvRefreshServices($("mv-program").value, ""); mvSelectOtherService(); mvUpdateText(); await mvSuggest(); };
   $("mv-suggest").onclick = async (e) => { e.preventDefault(); await mvSuggest(); };
   $("mv-close").onclick = () => { if (mvDlg) mvDlg.close(); };
   $("mv-save").onclick = async (e) => {
@@ -1079,8 +1107,11 @@ function renderProgram() {
     try {
       const tpid = $("mv-program").value;
       if (!tpid) throw new Error("Pick a target program.");
+      const tsvc = $("mv-service").value || null;
+      if (tpid === p.id && (!tsvc || tsvc === mvDlg.dataset.srcSid))
+        throw new Error("Pick a different service in this program.");
       const r = await api(`/api/destinations/${did}/move`, { method: "POST", body: {
-        target_program_id: tpid, target_service_id: $("mv-service").value || null,
+        target_program_id: tpid, target_service_id: tsvc,
         code: $("mv-code").value.trim() } });
       mvDlg.close(); err("");
       if (r && r.skipped_layouts) alert(`Moved as code ${r.code}. ${r.skipped_layouts} layout(s) skipped - the target program has no matching display name.`);

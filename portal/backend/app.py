@@ -902,14 +902,16 @@ def _copy_destination(con, src: dict, target_pid: str, target_sid: str, code: st
 
 @app.post("/api/destinations/{did}/move")
 def move_destination(did: str, body: dict, u: dict = Depends(current_user)):
-    """Move a board (destination) to another program, keeping stops/pages/layouts.
+    """Move a board (destination) to another service or program, keeping stops/pages/layouts.
 
     Body: {target_program_id (required), target_service_id?, code?} - when
     target_service_id is omitted the service with the same number is reused,
-    else cloned from the source service. Code defaults to a free suggestion
-    in the target program (or keeps the current code when it is free there).
-    Layouts follow displays matched by name; others are skipped. The source
-    destination and its GPIO rules are removed.
+    else cloned from the source service. Within the same program the board
+    keeps its code and layouts (copied 1:1) but must target a different
+    service. Code defaults to a free suggestion in the target program (or
+    keeps the current code when it is free there). Layouts follow displays
+    matched by name; others are skipped. The source destination and its
+    GPIO rules are removed.
     """
     con = db()
     d = con.execute("SELECT * FROM p_destinations WHERE id=?", (did,)).fetchone()
@@ -923,7 +925,7 @@ def move_destination(did: str, body: dict, u: dict = Depends(current_user)):
     if not target_pid:
         raise HTTPException(400, "target_program_id is required")
     if target_pid == d["program_id"] and (body.get("target_service_id") or d["service_id"]) == d["service_id"]:
-        raise HTTPException(400, "destination is already in that service - use edit to change code/service")
+        raise HTTPException(400, "pick a different service - the board is already in that service")
     tp = con.execute("SELECT * FROM programs WHERE id=?", (target_pid,)).fetchone()
     if not tp:
         raise HTTPException(404, "no target program")
@@ -954,15 +956,26 @@ def move_destination(did: str, body: dict, u: dict = Depends(current_user)):
     raw_code = (body.get("code") or "").strip() if isinstance(body.get("code"), str) else ""
     if raw_code:
         code = raw_code
-    elif not con.execute("SELECT 1 FROM p_destinations WHERE program_id=? AND code=?", (target_pid, d["code"])).fetchone() \
+    elif not con.execute("SELECT 1 FROM p_destinations WHERE program_id=? AND code=? AND id!=?", (target_pid, d["code"], did)).fetchone() \
             and _check_code_shape(d["code"]):
         code = d["code"]
     else:
         code = suggest_code(target_pid)
     if not _check_code_shape(code):
         raise HTTPException(400, "code must be 1-8 digits 0-9")
-    if con.execute("SELECT 1 FROM p_destinations WHERE program_id=? AND code=?", (target_pid, code)).fetchone():
+    if con.execute("SELECT 1 FROM p_destinations WHERE program_id=? AND code=? AND id!=?", (target_pid, code, did)).fetchone():
         raise HTTPException(400, "duplicate code in program")
+    if target_pid == d["program_id"]:
+        # Within-program move: reassign the service in place. Stops, board
+        # pages, layouts (same displays) and GPIO rules all stay attached;
+        # only the service (and optionally the code) changes.
+        pos = con.execute("SELECT COUNT(*) FROM p_destinations WHERE service_id=?", (target_sid,)).fetchone()[0]
+        con.execute("UPDATE p_destinations SET service_id=?, code=?, position=? WHERE id=?",
+                    (target_sid, code, pos, did))
+        con.execute("UPDATE programs SET updated_at=?, updated_by=? WHERE id=?", (_utcnow(), u["id"], target_pid))
+        con.commit()
+        return {"destination_id": did, "code": code, "program_id": target_pid,
+                "service_id": target_sid}
     src_pid = d["program_id"]
     nid, skipped = _copy_destination(con, d, target_pid, target_sid, code)
     # Remove the source: stops, pages, layouts, destination itself, plus any
