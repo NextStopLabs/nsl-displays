@@ -404,7 +404,7 @@ async function loadPrograms() {
 $("progrows").addEventListener("click", async (e) => {
   const b = e.target.closest("button"); if (!b) return;
   try {
-    if (b.dataset.open) return openProgram(b.dataset.open);
+    if (b.dataset.open) return openProgram(b.dataset.open, { fresh: true });
     if (b.dataset.dup) { await api(`/api/programs/${b.dataset.dup}/duplicate`, { method: "POST" }); return loadPrograms(); }
     if (b.dataset.del && confirm("Delete this program and all its drafts?")) {
       await api(`/api/programs/${b.dataset.del}`, { method: "DELETE" }); return loadPrograms();
@@ -427,14 +427,35 @@ $("btn-newprog").addEventListener("click", async () => {
   } catch (e) { err(String(e.message || e)); }
 });
 
-async function openProgram(pid) {
+async function openProgram(pid, opts) {
   err("");
+  if ((opts && opts.fresh) || pid !== (S.curProg && S.curProg.id)) S.view = {};
   const p = await api("/api/programs/" + pid);
   S.curProg = p; S.curDest = null;
   $("progdetail").style.display = "";
   renderProgram();
 }
+/* Keep the user's place across openProgram reloads (every save reloads):
+   active tab, open layout (destination + display + board tab), pages/stops
+   pane, and preview destination + stop. Fresh program opens reset it. */
+function captureView() {
+  const v = S.view || (S.view = {});
+  const on = document.querySelector("#pd-tabs .tab.on");
+  if (on) v.tab = on.dataset.pdtab;
+  const pvSel = $("pv-dest");
+  if (pvSel && pvSel.value) v.pvDid = pvSel.value;
+  if (Preview._did) { v.pvDid = Preview._did; v.pvPos = Preview._pos || 1; }
+  if (typeof LayoutEditor !== "undefined" && LayoutEditor.isOpen() && LayoutEditor.snapshot) {
+    v.lay = LayoutEditor.snapshot();
+    v.edit = null;
+  } else {
+    v.lay = null;
+    const m = ($("pd-edit") && $("pd-edit").dataset.edit || "").split(":");
+    v.edit = (m.length === 2 && (m[0] === "pages" || m[0] === "stops") && m[1]) ? { kind: m[0], did: m[1] } : null;
+  }
+}
 function renderProgram() {
+  captureView();
   LayoutEditor.stop();
   Preview.stop();
   const p = S.curProg;
@@ -1181,6 +1202,28 @@ function renderProgram() {
   $("pv-first").onclick = () => { Preview._pos = 1; loadPreview(); };
   $("pv-prev").onclick = () => { Preview._pos = Math.max(1, (Preview._pos || 1) - 1); loadPreview(); };
   $("pv-next").onclick = () => { Preview._pos = (Preview._pos || 1) + 1; loadPreview(); };
+  // Back where the user was before the reload: same tab, same preview stop,
+  // same pages/stops pane, same layout on the same display + board tab.
+  restoreView();
+  async function restoreView() {
+    const v = S.view || {};
+    try {
+      if (v.pvDid && $("pv-dest") && [...$("pv-dest").options].some((o) => o.value === v.pvDid)) {
+        $("pv-dest").value = v.pvDid;
+        Preview._did = v.pvDid; Preview._pos = v.pvPos || 1;
+      } else { Preview._did = null; Preview._pos = 1; }
+      if (v.tab) {
+        const btn = document.querySelector(`#pd-tabs .tab[data-pdtab="${CSS.escape(v.tab)}"]`);
+        if (btn && !btn.classList.contains("on")) btn.click();
+      }
+      if (v.lay && v.lay.did && findDest(v.lay.did)) {
+        await editLayout(v.lay.did, v.lay.dispId, v.lay.tab);
+      } else if (v.edit && findDest(v.edit.did)) {
+        if (v.edit.kind === "pages") editPages(v.edit.did);
+        else if (v.edit.kind === "stops") editStops(v.edit.did);
+      }
+    } catch (e) { /* stay on the default view on any restore hiccup */ }
+  }
 }
 function upStatusText(c, pid) {
   const row = ((c.programs || []).find((x) => x.program_id === pid)) || null;
@@ -1229,6 +1272,7 @@ function editStops(did) {
   h += `</tbody></table><div class=row><button id=stop-add>Add stop</button><button id=stop-save class=primary>Save stops</button></div>
     <p class=hint>Pick a clip by name for each stop, or leave it silent. Terminus must be the last stop. Positions are assigned in order.</p>`;
   $("pd-edit").innerHTML = h;
+  $("pd-edit").dataset.edit = "stops:" + did;
   $("pd-edit").scrollIntoView();
   const collect = () => [...document.querySelectorAll("#stoprows tr")].map((tr) => {
     const g = (f) => tr.querySelector(`[data-f=${f}]`);
@@ -1266,6 +1310,7 @@ function editPages(did) {
   h += `</tbody></table><div class=row><button id=page-add>Add page</button><button id=page-save class=primary>Save pages</button></div>
     <div class=err id=page-err></div>`;
   $("pd-edit").innerHTML = h;
+  $("pd-edit").dataset.edit = "pages:" + did;
   $("pd-edit").scrollIntoView();
   let deletedIds = [];
   const renumber = () => [...document.querySelectorAll("#pagerows tr")].forEach((r, i) => r.cells[0].textContent = `P${i + 1}`);
@@ -1322,14 +1367,16 @@ function editPages(did) {
     } catch (e) { $("page-err").textContent = String(e.message || e); }
   };
 }
-async function editLayout(did) {
+async function editLayout(did, dispId, tab) {
   const found = findDest(did); if (!found) return;
   LayoutEditor.stop();
+  $("pd-edit").dataset.edit = "";
   await LayoutEditor.open($("pd-edit"), {
     did, dest: found.d, serviceNumber: (found.s && found.s.number) || "",
     pages: (found.d.pages && found.d.pages.length ? found.d.pages :
       [{ via: found.d.via || "", dest: found.d.dest || "" }]),
     displays: S.curProg.displays || [], apiFn: api, errFn: err,
+    displayId: dispId || null, tab: tab || 1,
   });
 }
 

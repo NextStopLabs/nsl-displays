@@ -802,6 +802,7 @@ const LayoutEditor = (() => {
     stop();
     const { did, dest, serviceNumber, displays, apiFn, errFn } = ctx;
     let extraKeys = [];
+    const preDisp = ctx.displayId || null, preTab = parseInt(ctx.tab, 10) || 1;
     try { extraKeys = Object.keys(JSON.parse(dest.extra_fields || "{}")); } catch (e) { /* ignore */ }
     ed = { did, lay: null, src: "", sel: -1, scale: 3, pscale: 2, tab: 1, hanIds: [],
            fields: { num: dest.num || serviceNumber || "", via: dest.via || "", dest: dest.dest || "" },
@@ -815,7 +816,7 @@ const LayoutEditor = (() => {
       <div class=prog-header>
         <div class=col><h2 style="margin:0">Display layout</h2><div class=meta>${esc(dest.name)} · code <span class=kbd>${esc(dest.code)}</span> · service ${esc(serviceNumber || "")}</div></div>
         <div style="align-self:end" class=row>
-          <div style="flex:0 0 180px"><label for=lay-disp>Display</label><select id=lay-disp>${displays.map((d) => `<option value="${esc(d.id)}">${esc(d.name)} ${esc(d.width_px)}×${esc(d.height_px)}</option>`).join("")}</select></div>
+          <div style="flex:0 0 180px"><label for=lay-disp>Display</label><select id=lay-disp>${displays.map((d) => `<option value="${esc(d.id)}"${d.id === preDisp ? " selected" : ""}>${esc(d.name)} ${esc(d.width_px)}×${esc(d.height_px)}</option>`).join("")}</select></div>
           <div style="align-self:end" class=row><button id=lay-load>Load</button><button id=lay-autofit>Auto-fit</button><button id=lay-save class=primary>Save layout</button><button id=lay-close>Close</button></div>
         </div>
       </div>
@@ -1063,11 +1064,17 @@ const LayoutEditor = (() => {
     };
     bindMouse();
     await doLoad();
+    if (preTab && preTab !== 1 && orderedBoardPages().some((pg) => pg.position === preTab)) switchBoardTab(preTab);
     readFields();
     raf = requestAnimationFrame(loop);
   }
 
   function isOpen() { return !!ed; }
+  function snapshot() {
+    if (!ed) return null;
+    const sel = document.getElementById("lay-disp");
+    return { did: ed.did, dispId: sel ? sel.value : null, tab: ed.tab || 1 };
+  }
   function loadLayout(layout, source, displayId) {
     if (!ed) return false;
     const dispSel = document.getElementById("lay-disp");
@@ -1096,5 +1103,5 @@ const LayoutEditor = (() => {
     return true;
   }
 
-  return { open, stop, hanover, isOpen, loadLayout };
+  return { open, stop, hanover, isOpen, snapshot, loadLayout };
 })();
