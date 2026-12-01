@@ -775,6 +775,33 @@ def delete_destination_page(pgid: str, u: dict = Depends(current_user)):
     return {"ok": True}
 
 
+@app.put("/api/destinations/{did}/pages/order")
+def reorder_destination_pages(did: str, body: dict, u: dict = Depends(current_user)):
+    """Reorder board pages. Body: {order: [page_id, ...]} with exactly the
+    destination's page ids; positions become 1..N in that order and the base
+    via/dest re-syncs from the new page 1."""
+    con = db()
+    d = con.execute("SELECT * FROM p_destinations WHERE id=?", (did,)).fetchone()
+    if not d:
+        raise HTTPException(404, "no destination")
+    require_role(u["id"], d["organisation_id"], "owner", "editor")
+    order = body.get("order") if isinstance(body, dict) else None
+    if not isinstance(order, list) or not order or not all(isinstance(x, str) for x in order):
+        raise HTTPException(400, "order must be a non-empty list of page ids")
+    current = [r["id"] for r in con.execute(
+        "SELECT id FROM p_destination_pages WHERE destination_id=?", (did,)).fetchall()]
+    if set(order) != set(current) or len(order) != len(current):
+        raise HTTPException(400, "order must contain exactly the destination's page ids")
+    for i, pgid in enumerate(order, 1):
+        con.execute("UPDATE p_destination_pages SET position=? WHERE id=?", (-i, pgid))
+    for i, pgid in enumerate(order, 1):
+        con.execute("UPDATE p_destination_pages SET position=? WHERE id=?", (i, pgid))
+    _sync_base_from_pages(con, did)
+    con.execute("UPDATE programs SET updated_at=?, updated_by=? WHERE id=?", (_utcnow(), u["id"], d["program_id"]))
+    con.commit()
+    return {"ok": True}
+
+
 @app.post("/api/destinations/{did}/duplicate")
 def duplicate_destination(did: str, body: dict, u: dict = Depends(current_user)):
     """Copy a destination with its stops, board pages and layouts.

@@ -1253,50 +1253,70 @@ function editPages(did) {
   const d = found.d;
   const pages = (d.pages && d.pages.length ? d.pages : [{ via: d.via || "", dest: d.dest || "" }]);
   let h = `<h3>Board pages - ${esc(d.name)} (${esc(d.code)})</h3>
-    <p class=hint>Each page gets its own via / dest. The boards cycle P1 → P2 → … every few seconds (page time is set in the layout editor). Service number stays on every page.</p>
-    <table><thead><tr><th>Page</th><th>Via</th><th>Dest board</th><th></th></tr></thead><tbody id=pagerows>`;
-  pages.forEach((pg, i) => {
-    h += `<tr data-pgid="${esc(pg.id || "")}"><td>P${i + 1}</td>
+    <p class=hint>Each page gets its own via / dest. The boards cycle P1 → P2 → … every few seconds (page time is set in the layout editor). Use ↑ ↓ to reorder. Per-page layouts stay with their page number.</p>
+    <table><thead><tr><th>Page</th><th>Via</th><th>Dest board</th><th>Order</th><th></th></tr></thead><tbody id=pagerows>`;
+  const rowHtml = (i, pg) => `<td>P${i + 1}</td>
       <td><input data-f=via value="${esc(pg.via || "")}"></td>
       <td><input data-f=dest value="${esc(pg.dest || "")}"></td>
-      <td>${i > 0 ? `<button data-delpage class=danger title="Delete page">Remove</button>` : `<span class=hint>first page</span>`}</td></tr>`;
+      <td style="white-space:nowrap"><button data-up title="Move page up">↑</button><button data-down title="Move page down">↓</button></td>
+      <td><button data-delpage class=danger title="Delete page">Remove</button></td>`;
+  pages.forEach((pg, i) => {
+    h += `<tr data-pgid="${esc(pg.id || "")}">${rowHtml(i, pg)}</tr>`;
   });
   h += `</tbody></table><div class=row><button id=page-add>Add page</button><button id=page-save class=primary>Save pages</button></div>
     <div class=err id=page-err></div>`;
   $("pd-edit").innerHTML = h;
   $("pd-edit").scrollIntoView();
   let deletedIds = [];
-  $("pd-edit").querySelectorAll("[data-delpage]").forEach((b) => b.onclick = () => {
-    const tr = b.closest("tr");
-    if (tr.dataset.pgid) deletedIds.push(tr.dataset.pgid);
-    tr.remove();
-    [...document.querySelectorAll("#pagerows tr")].forEach((r, i) => r.cells[0].textContent = `P${i + 1}`);
+  const renumber = () => [...document.querySelectorAll("#pagerows tr")].forEach((r, i) => r.cells[0].textContent = `P${i + 1}`);
+  $("pagerows").addEventListener("click", (e) => {
+    const b = e.target.closest("button"); if (!b) return;
+    const tr = b.closest("tr"); if (!tr) return;
+    if (b.hasAttribute("data-up") || b.hasAttribute("data-down")) {
+      const sib = b.hasAttribute("data-up") ? tr.previousElementSibling : tr.nextElementSibling;
+      if (!sib) return;
+      if (b.hasAttribute("data-up")) tr.parentNode.insertBefore(tr, sib);
+      else tr.parentNode.insertBefore(sib, tr);
+      renumber();
+    } else if (b.hasAttribute("data-delpage")) {
+      if (document.querySelectorAll("#pagerows tr").length <= 1) {
+        $("page-err").textContent = "A destination needs at least one page - edit it instead of deleting.";
+        return;
+      }
+      if (tr.dataset.pgid) deletedIds.push(tr.dataset.pgid);
+      tr.remove();
+      renumber();
+    }
   });
   $("page-add").onclick = () => {
     const tr = document.createElement("tr");
     tr.dataset.pgid = "";
-    tr.innerHTML = `<td></td><td><input data-f=via></td><td><input data-f=dest></td>
-      <td><button data-delpage class=danger>Remove</button></td>`;
-    tr.querySelector("[data-delpage]").onclick = (e) => {
-      e.target.closest("tr").remove();
-      [...document.querySelectorAll("#pagerows tr")].forEach((r, i) => r.cells[0].textContent = `P${i + 1}`);
-    };
+    const tmp = document.createElement("tbody");
+    tmp.innerHTML = `<tr>${rowHtml(document.querySelectorAll("#pagerows tr").length, { via: "", dest: "" })}</tr>`;
+    tr.innerHTML = tmp.firstChild.innerHTML;
     $("pagerows").appendChild(tr);
-    [...document.querySelectorAll("#pagerows tr")].forEach((r, i) => r.cells[0].textContent = `P${i + 1}`);
+    renumber();
   };
   $("page-save").onclick = async () => {
     try {
       for (const pgid of deletedIds) {
         await api(`/api/destination-pages/${pgid}`, { method: "DELETE" });
       }
+      const order = [];
       for (const tr of document.querySelectorAll("#pagerows tr")) {
         const via = tr.querySelector("[data-f=via]").value.trim();
         const dest = tr.querySelector("[data-f=dest]").value.trim();
         if (tr.dataset.pgid) {
           await api(`/api/destination-pages/${tr.dataset.pgid}`, { method: "PUT", body: { via, dest } });
+          order.push(tr.dataset.pgid);
         } else {
-          await api(`/api/destinations/${did}/pages`, { method: "POST", body: { via, dest } });
+          const r = await api(`/api/destinations/${did}/pages`, { method: "POST", body: { via, dest } });
+          tr.dataset.pgid = r.page_id;
+          order.push(r.page_id);
         }
+      }
+      if (order.length > 1) {
+        await api(`/api/destinations/${did}/pages/order`, { method: "PUT", body: { order } });
       }
       openProgram(S.curProg.id);
     } catch (e) { $("page-err").textContent = String(e.message || e); }
