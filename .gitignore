@@ -50,3 +50,4 @@ deploy/portal.env
 *.pem
 !deploy/config/*.example
 !deploy/.env.example
+pushupdate.sh
