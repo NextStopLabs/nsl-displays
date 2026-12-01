@@ -798,7 +798,7 @@ function renderScreen() {
     : null;
   const baseHint = (ins && ins.destination)
     ? `${code} · I = change insert (${ins.destination.code}) · ENT empty clears · D = type code`
-    : `${code} · D = type code · I = insert page · ${railTag} · ▲▼ = services`;
+    : `${code} · D = type code · I = insert page · ${railTag} · ▲ = services · ▼ = route dests`;
   hint.textContent = depHint ? `${depHint} · F = change · ${baseHint}` : `${baseHint} · F = depart time`;
 
   // main screen: the live board frame at native resolution (240x40) -
@@ -1147,8 +1147,28 @@ function move(dir) {
     state.listError = "";
     render();
   } else if (state.mode === "view") {
+    if (dir === "down" && enterRouteDests()) return;
     if (dir === "up" || dir === "down") { state.mode = "services"; state.selSvc = 0; render(); }
   }
+}
+
+/* DOWN from the main screen jumps straight to the destinations of the
+   loaded route (highlighting the current one), so the driver picks a
+   new dest without going back through services. Falls back to the
+   service list when nothing is loaded yet. */
+function enterRouteDests() {
+  const destId = (state.current.destination || {}).id;
+  const svcId = (state.current.service || {}).id;
+  if (!destId || !svcId || !state.services.length) return false;
+  const si = state.services.findIndex(s => s.id === svcId);
+  if (si < 0) return false;
+  const dl = state.services[si].destinations || [];
+  if (!dl.length) return false;
+  state.mode = "destinations"; state.selSvc = si; state.listError = "";
+  const di = dl.findIndex(d => d.id === destId);
+  state.selDest = di >= 0 ? di : 0;
+  render();
+  return true;
 }
 
 /* ---------- input ---------- */

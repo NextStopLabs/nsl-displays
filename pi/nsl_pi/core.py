@@ -786,12 +786,6 @@ class Core:
                     "name": svc.get("description") or svc.get("name") or "",
                     "destinations": dests,
                 })
-                services.append({
-                    "id": svc["id"],
-                    "number": svc.get("number") or "",
-                    "name": svc.get("description") or svc.get("name") or "",
-                    "destinations": dests,
-                })
             services.sort(key=lambda s: _num_key(s["number"]))
             return {"services": services}
         finally:

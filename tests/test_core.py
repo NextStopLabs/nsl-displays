@@ -32,6 +32,14 @@ def _core(tmp_path):
     return Core(db, prog), pid
 
 
+def test_browse_has_no_duplicate_services(tmp_path):
+    c, pid = _core(tmp_path)
+    c.select_program(pid, source="test")
+    svcs = c.browse()["services"]
+    assert svcs, "seed program should have services"
+    assert len(svcs) == len({s["id"] for s in svcs}), [s["id"] for s in svcs]
+
+
 def test_announcement_composition_normal_and_terminus(tmp_path):
     c, pid = _core(tmp_path)
     c.select_program(pid, source="test")
