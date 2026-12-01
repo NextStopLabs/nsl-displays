@@ -559,16 +559,17 @@ def render_frame(layout: dict, fields: dict, override_text: str = "",
         anchor_y = "t" if valign == "top" else ("m" if valign == "middle" else "b")
         align = el.get("align", "left")
         if han is not None:
-            # 1:1 bitmap blit, integer-scaled (crisp NEAREST). Same scroll
-            # semantics as vector text. `scale` lets a 19px font fill 40px.
-            from .hanover import render_text as _han_render
+            # 1:1 bitmap blit, integer-scaled. `scale` lets a 19px font fill 40px.
+            # At x2 the Scale2x fill rounds the staircase notches on diagonals
+            # (additive only - straight edges stay crisp, no grey for the LEDs).
+            from .hanover import render_text as _han_render, scale_strip as _han_scale
             try:
                 scale = max(1, min(8, int(el.get("scale", 1) or 1)))
             except (TypeError, ValueError):
                 scale = 1
             strip = _han_render(han, text, colour, spacing)
             if scale > 1:
-                strip = strip.resize((strip.width * scale, strip.height * scale), Image.NEAREST)
+                strip = _han_scale(strip, scale)
             if invert:
                 # colour background, black glyphs
                 mask = strip.convert("L").point(lambda p: 255 if p > 0 else 0)

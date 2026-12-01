@@ -166,7 +166,11 @@ def draw_text(img, font: dict, text: str, x: int, y: int, colour="#FFB000", spac
 
 
 def render_text(font: dict, text: str, colour="#FFB000", spacing: int = 0):
-    """Render to a transparent RGBA strip at 1:1 (caller scales with NEAREST)."""
+    """Render to a transparent RGBA strip at 1:1 (caller scales to ``scale``).
+
+    For ``scale == 2`` use :func:`smooth_scale2x` (fills the staircase
+    notches on diagonals); other scales use crisp NEAREST.
+    """
     from PIL import Image
     w, h = max(1, text_width(font, text, spacing)), max(1, int(font["height"]))
     rgb = Image.new("RGB", (w, h), (0, 0, 0))
@@ -174,3 +178,97 @@ def render_text(font: dict, text: str, colour="#FFB000", spacing: int = 0):
     alpha = rgb.convert("L").point(lambda v: 255 if v > 0 else 0)
     rgb.putalpha(alpha)
     return rgb
+
+
+def _strip_mask_and_ink(img):
+    """Binary on/off grid + ink colour per pixel for a 1:1 text strip."""
+    w, h = img.size
+    px = img.load()
+    has_alpha = "A" in (img.getbands() or ())
+    on = [[False] * w for _ in range(h)]
+    ink = [[None] * w for _ in range(h)]
+    for yy in range(h):
+        for xx in range(w):
+            p = px[xx, yy]
+            if has_alpha:
+                a = p[3] if len(p) > 3 else 255
+                lit = a > 0
+                if not lit and len(p) >= 3:
+                    lit = (p[0] or p[1] or p[2]) > 0
+            else:
+                lit = (p[0] or p[1] or p[2]) > 0 if isinstance(p, tuple) else p > 0
+            on[yy][xx] = bool(lit)
+            if lit:
+                ink[yy][xx] = p[:3] if isinstance(p, tuple) else (255, 176, 0)
+    return on, ink
+
+
+def smooth_scale2x(img):
+    """2x upscale that fills the staircase notches on diagonals (Scale2x).
+
+    Additive only: every source-on pixel still becomes a full 2x2 block,
+    and source-off pixels only gain ink where two perpendicular neighbours
+    join diagonally. Straight edges stay crisp; diagonals gain one bridging
+    pixel per notch so x2 text looks smooth on the LED boards. Binary
+    output (no grey) so ``frame_to_mono`` and the panels are unaffected.
+    """
+    from PIL import Image
+    w, h = img.size
+    on, ink = _strip_mask_and_ink(img)
+    has_alpha = "A" in (img.getbands() or ())
+    mode = "RGBA" if has_alpha else "RGB"
+    out = Image.new(mode, (w * 2, h * 2), (0, 0, 0, 0) if has_alpha else (0, 0, 0))
+    opx = out.load()
+
+    def _on(x, y):
+        if 0 <= x < w and 0 <= y < h:
+            return on[y][x]
+        return False
+
+    def _ink(x, y, fallback):
+        if 0 <= x < w and 0 <= y < h and ink[y][x] is not None:
+            c = ink[y][x]
+            return (c[0], c[1], c[2], 255) if has_alpha else (c[0], c[1], c[2])
+        return fallback
+
+    for yy in range(h):
+        for xx in range(w):
+            if on[yy][xx]:
+                c = ink[yy][xx]
+                fill = (c[0], c[1], c[2], 255) if has_alpha else (c[0], c[1], c[2])
+                opx[xx * 2, yy * 2] = fill
+                opx[xx * 2 + 1, yy * 2] = fill
+                opx[xx * 2, yy * 2 + 1] = fill
+                opx[xx * 2 + 1, yy * 2 + 1] = fill
+                continue
+            # source-off: fill quadrants that bridge a diagonal joint
+            b = _on(xx, yy - 1)
+            d = _on(xx - 1, yy)
+            f = _on(xx + 1, yy)
+            hh = _on(xx, yy + 1)
+            e = ink[yy][xx] or (255, 176, 0)
+            e = (e[0], e[1], e[2], 255) if has_alpha else (e[0], e[1], e[2])
+            # top-left bridges D+B, top-right B+F, bottom-left D+H, bottom-right H+F
+            if d and b and not hh and not f:
+                opx[xx * 2, yy * 2] = _ink(xx - 1 if d else xx, yy if d else yy - 1, e)
+            if b and f and not d and not hh:
+                opx[xx * 2 + 1, yy * 2] = _ink(xx + 1 if f else xx, yy if f else yy - 1, e)
+            if d and hh and not b and not f:
+                opx[xx * 2, yy * 2 + 1] = _ink(xx - 1 if d else xx, yy if d else yy + 1, e)
+            if hh and f and not d and not b:
+                opx[xx * 2 + 1, yy * 2 + 1] = _ink(xx + 1 if f else xx, yy if f else yy + 1, e)
+    return out
+
+
+def scale_strip(img, scale: int):
+    """Scale a 1:1 text strip: Scale2x smoothing at 2x, NEAREST otherwise."""
+    from PIL import Image
+    try:
+        scale = int(scale or 1)
+    except (TypeError, ValueError):
+        scale = 1
+    if scale <= 1:
+        return img
+    if scale == 2:
+        return smooth_scale2x(img)
+    return img.resize((img.width * scale, img.height * scale), Image.NEAREST)

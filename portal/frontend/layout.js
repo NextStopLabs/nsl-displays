@@ -80,11 +80,58 @@ const LayoutEditor = (() => {
     c1.width = w1; c1.height = h1;
     hanDraw(c1.getContext("2d"), han, text, 0, 0, colour, spacing);
     if (sc <= 1) return c1;
+    // x2 uses Scale2x fill (same as the bus renderer): bridges the staircase
+    // notches on diagonals, additive only so straight edges stay crisp.
+    if (sc === 2) return scale2xCanvas(c1);
     const c2 = document.createElement("canvas");
     c2.width = w1 * sc; c2.height = h1 * sc;
     const s2 = c2.getContext("2d");
     s2.imageSmoothingEnabled = false;
     s2.drawImage(c1, 0, 0, w1, h1, 0, 0, w1 * sc, h1 * sc);
+    return c2;
+  }
+  function scale2xCanvas(src) {
+    const w = src.width, h = src.height;
+    const sctx = src.getContext("2d");
+    let data = null;
+    try { data = sctx.getImageData(0, 0, w, h).data; } catch (e) { data = null; }
+    const c2 = document.createElement("canvas");
+    c2.width = w * 2; c2.height = h * 2;
+    const s2 = c2.getContext("2d");
+    if (!data) {
+      s2.imageSmoothingEnabled = false;
+      s2.drawImage(src, 0, 0, w, h, 0, 0, w * 2, h * 2);
+      return c2;
+    }
+    const on = (x, y) => {
+      if (x < 0 || y < 0 || x >= w || y >= h) return false;
+      return data[(y * w + x) * 4 + 3] > 0;
+    };
+    // Seed with crisp NEAREST, then fill the diagonal notches.
+    s2.imageSmoothingEnabled = false;
+    s2.drawImage(src, 0, 0, w, h, 0, 0, w * 2, h * 2);
+    let out = null;
+    try { out = s2.getImageData(0, 0, w * 2, h * 2); } catch (e) { return c2; }
+    const d = out.data;
+    const inkAt = (x, y) => {
+      const i = (y * w + x) * 4;
+      return [data[i], data[i + 1], data[i + 2], data[i + 3]];
+    };
+    const setPx = (x, y, c) => {
+      const i = (y * w * 2 + x) * 4;
+      d[i] = c[0]; d[i + 1] = c[1]; d[i + 2] = c[2]; d[i + 3] = c[3];
+    };
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        if (on(x, y)) continue;
+        const b = on(x, y - 1), dd = on(x - 1, y), f = on(x + 1, y), hh = on(x, y + 1);
+        if (dd && b && !hh && !f) setPx(x * 2, y * 2, inkAt(dd ? x - 1 : x, dd ? y : y - 1));
+        if (b && f && !dd && !hh) setPx(x * 2 + 1, y * 2, inkAt(f ? x + 1 : x, f ? y : y - 1));
+        if (dd && hh && !b && !f) setPx(x * 2, y * 2 + 1, inkAt(dd ? x - 1 : x, dd ? y : y + 1));
+        if (hh && f && !dd && !b) setPx(x * 2 + 1, y * 2 + 1, inkAt(f ? x + 1 : x, f ? y : y + 1));
+      }
+    }
+    s2.putImageData(out, 0, 0);
     return c2;
   }
   function hanDraw(g, f, text, x, y, colour, spacing) {
@@ -107,7 +154,7 @@ const LayoutEditor = (() => {
       if (!hanover._list) hanover._list = await api("/api/fonts").then((r) => r.fonts || []).catch(() => []);
       return hanover._list;
     },
-    get: hanGet, width: hanWidth, draw: hanDraw,
+    get: hanGet, width: hanWidth, draw: hanDraw, scale2x: scale2xCanvas,
     isHan: (id) => typeof id === "string" && id.indexOf("han-") === 0,
   };
   let raf = 0;
