@@ -35,8 +35,8 @@ def test_controller_page_and_browse():
     r = c.get("/controller")
     assert r.status_code == 200
     assert "Destination Controller" in r.text
-    assert 'id="board"' in r.text  # live board frame canvas (native 240x40)
-    assert "/api/board.png" in r.text
+    assert "/api/board.png" in r.text  # live board frame (native 240x40 pixels)
+    assert 'class="codebar"' in r.text  # normal-text code readout under the frame
     b = c.get("/api/browse")
     assert b.status_code in (200, 500)  # 500 only if no controller.db present
     if b.status_code == 200:

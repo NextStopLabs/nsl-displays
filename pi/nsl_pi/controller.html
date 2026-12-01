@@ -169,21 +169,17 @@
       z-index: 5;
     }
 
-    /* simulated dot-matrix: low-res canvases stretched with pixelated
-       rendering, so each LED is a crisp square with no gaps. #dots is the
-       156x55 menu/entry grid; #board shows the live board frame at its
-       native resolution (240x40 front); #strip is the code readout. */
-    .display canvas {
+    /* live board frame: native-resolution canvas (240x40 front) stretched
+       with pixelated rendering, so each board LED is a crisp square */
+    #board {
       position: absolute;
       left: 0;
       top: 0;
       width: 100%;
+      height: auto;
       image-rendering: pixelated;
       image-rendering: crisp-edges;
     }
-    #dots { height: 100%; }
-    #board { height: auto; }
-    #strip { top: auto; bottom: 0; height: auto; }
 
     .hv-route {
       position: absolute;
@@ -486,7 +482,13 @@
           <span class="hv-model">NC1</span>
         </div>
 
-        <div class="display" id="screen"><canvas id="dots" width="156" height="55"></canvas><canvas id="board" width="240" height="40" style="display:none"></canvas><canvas id="strip" width="156" height="12" style="display:none"></canvas></div>
+        <div class="display" id="screen">
+          <div class="hv-route" style="font-size:45px">--</div>
+          <div class="hv-dest">
+            <div>No destination</div>
+          </div>
+          <div class="hv-right">----</div>
+        </div>
 
         <!-- key legends -->
         <span class="hv-abc" style="left:435px;top:75px;">ABC</span>
@@ -550,93 +552,6 @@ const MAX_CODE = 4;
 const LIST_ROWS = 4;
 const screen = document.getElementById("screen");
 const hint = document.getElementById("hint");
-
-/* ---------- simulated dot-matrix display: squares, no padding ----------
-   One low-res canvas (156x55) fills .display via CSS with
-   image-rendering:pixelated, so every LED is a crisp square with no gaps.
-   All screens below draw text into this grid; unlit LEDs are the same
-   black as the background (no separate dim dot, hence no padding). */
-const dots = document.getElementById("dots");
-const dg = dots.getContext("2d");
-dg.imageSmoothingEnabled = false;
-const DOT_W = 156, DOT_H = 55;
-const AMBER = "#ffb21c", DIMC = "#b87d00", SELC = "#ffd36b", REDC = "#ff5a4a", DOTBG = "#060505";
-function dcls() { dg.fillStyle = DOTBG; dg.fillRect(0, 0, DOT_W, DOT_H); }
-function dtxt(s, x, y, o) {
-  o = o || {};
-  dg.fillStyle = o.colour || AMBER;
-  dg.font = (o.bold === false ? "500 " : "700 ") + (o.size || 8) + 'px "DejaVu Sans", monospace';
-  dg.textBaseline = "top";
-  dg.textAlign = o.align || "left";
-  dg.fillText(String(s == null ? "" : s), x, y);
-}
-function dtxtW(s, size, bold) {
-  dg.font = (bold === false ? "500 " : "700 ") + size + 'px "DejaVu Sans", monospace';
-  return dg.measureText(String(s == null ? "" : s)).width;
-}
-function dclip(s, maxW, size, bold) {
-  s = String(s == null ? "" : s);
-  if (dtxtW(s, size, bold) <= maxW || !s.length) return s;
-  while (s.length && dtxtW(s + "…", size, bold) > maxW) s = s.slice(0, -1);
-  return s + "…";
-}
-/* windowed 4-row list drawn into the LED grid; the selection is a solid
-   amber wash with black text (true 1-bit invert, survives thresholding) */
-function drows(items, sel, label, y0, size) {
-  const rowH = size + 3;
-  for (let i = 0; i < items.length; i++) {
-    const y = y0 + i * rowH;
-    if (i === sel) { dg.fillStyle = AMBER; dg.fillRect(0, y, DOT_W, rowH); }
-    dtxt((i === sel ? ">" : " ") + " " + dclip(label(items[i]), DOT_W - 12, size), 2, y,
-      { size: size, colour: i === sel ? DOTBG : AMBER });
-  }
-}
-/* snap a menu canvas to sharp on/off LED pixels: anything lit becomes
-   full amber, everything else the black background. Kills the
-   anti-aliased grey fringe from vector text so every LED is a crisp
-   square with no in-between. */
-function dsharp(ctx, w, h) {
-  const id = ctx.getImageData(0, 0, w, h), px = id.data;
-  for (let i = 0; i < px.length; i += 4) {
-    if (px[i] > 24 || px[i + 1] > 24 || px[i + 2] > 24) {
-      px[i] = 255; px[i + 1] = 176; px[i + 2] = 0;
-    } else {
-      px[i] = 6; px[i + 1] = 5; px[i + 2] = 5;
-    }
-    px[i + 3] = 255;
-  }
-  ctx.putImageData(id, 0, 0);
-}
-/* live board frame: the exact pixels nsl-display is pushing to the
-   front sign, served by /api/board.png at the board's native
-   resolution (240x40). Drawn 1:1 into #board so the faceplate shows
-   exactly what's on the display; holds the last frame on error. */
-const board = document.getElementById("board");
-const bg2d = board.getContext("2d");
-bg2d.imageSmoothingEnabled = false;
-const strip = document.getElementById("strip");
-const sg = strip.getContext("2d");
-sg.imageSmoothingEnabled = false;
-const boardImg = new Image();
-boardImg.onload = () => {
-  if (board.width !== boardImg.naturalWidth || board.height !== boardImg.naturalHeight) {
-    board.width = boardImg.naturalWidth; board.height = boardImg.naturalHeight;
-  }
-  bg2d.fillStyle = DOTBG; bg2d.fillRect(0, 0, board.width, board.height);
-  bg2d.drawImage(boardImg, 0, 0);
-};
-boardImg.onerror = () => { /* hold last frame, like the boards do */ };
-function loadBoard() { boardImg.src = "/api/board.png?output=front&t=" + Date.now(); }
-/* code readout strip under the board frame, same sharp 1-bit treatment */
-function drawStrip(text) {
-  sg.fillStyle = DOTBG; sg.fillRect(0, 0, strip.width, strip.height);
-  sg.fillStyle = AMBER; sg.font = '700 8px "DejaVu Sans", monospace';
-  sg.textBaseline = "middle"; sg.textAlign = "right";
-  let s = String(text == null ? "" : text);
-  while (s.length > 1 && sg.measureText(s).width > strip.width - 4) s = s.slice(0, -1);
-  sg.fillText(s, strip.width - 2, strip.height / 2 + 0.5);
-  dsharp(sg, strip.width, strip.height);
-}
 
 /* ---------- scale the faceplate to fit ---------- */
 const stage = document.getElementById("stage");
@@ -709,15 +624,33 @@ function listHtml(items, sel, label) {
   return `<div class="list">${h}</div>`;
 }
 
-/* board replica removed: the faceplate screen is now a canvas dot-matrix (see helpers above) */
+/* live board frame: the exact pixels nsl-display is pushing to the sign,
+   served by /api/board.png at the board's native resolution (240x40).
+   Drawn 1:1 into #board so the faceplate shows exactly what's on the
+   display; holds the last frame on error. Only the board is pixels -
+   menus and readouts stay normal text. */
+const boardImg = new Image();
+function loadBoard() {
+  const cv = document.getElementById("board");
+  if (!cv) return;
+  boardImg.onload = () => {
+    const el = document.getElementById("board");
+    if (!el) return;
+    if (el.width !== boardImg.naturalWidth || el.height !== boardImg.naturalHeight) {
+      el.width = boardImg.naturalWidth; el.height = boardImg.naturalHeight;
+    }
+    const g = el.getContext("2d");
+    g.imageSmoothingEnabled = false;
+    g.fillStyle = "#060505"; g.fillRect(0, 0, el.width, el.height);
+    g.drawImage(boardImg, 0, 0);
+  };
+  boardImg.onerror = () => { /* hold last frame, like the boards do */ };
+  boardImg.src = "/api/board.png?output=front&t=" + Date.now();
+};
 
 /* ---------- render ---------- */
 function render() {
   renderScreen();
-  // menus/entry screens draw into the dots grid with vector text: snap to
-  // sharp on/off LED pixels (the live board frame needs no thresholding,
-  // /api/board.png already serves it 1-bit)
-  if (dots.style.display !== "none") dsharp(dg, DOT_W, DOT_H);
   paintKeys();
 }
 
@@ -762,44 +695,40 @@ function renderScreen() {
   const svc = cur.service || {};
   const msg = dest.name || dest.dest || svc.description || "No destination";
   const code = fmtCode(dest.code || svc.number || "");
-  dcls();
-  // menus draw into the dots grid; the main view (end of function)
-  // swaps in the live board frame instead
-  dots.style.display = ""; board.style.display = "none"; strip.style.display = "none";
 
   if (state.mode === "code") {
     const entry = Array(MAX_CODE).fill("-").map((d,i) => state.code[i] || d).join("");
-    dtxt("CURRENT", 4, 3, {size: 7, colour: DIMC, bold: false});
-    dtxt("ENTER CODE", DOT_W - 4, 3, {size: 7, align: "right"});
-    dtxt(dclip(code, 70, 18), 4, 14, {size: 18});
-    dtxt(entry, DOT_W - 4, 16, {size: 14, align: "right"});
-    if (state.codeError) dtxt(state.codeError, DOT_W / 2, 43, {size: 8, colour: REDC, align: "center"});
-    hint.textContent = "Type 5 digits \u00b7 ENT = confirm \u00b7 X/C = cancel";
+    screen.innerHTML = `<div class="hv-flex">
+      <div class="line"><span class="small dim">CURRENT</span><span class="small">ENTER CODE</span></div>
+      <div class="line"><span class="big">${esc(code)}</span><span class="entry">${entry}</span></div>
+      <div class="line"><span class="small err">${state.codeError ? esc(state.codeError) : "&nbsp;"}</span></div>
+    </div>`;
+    hint.textContent = "Type 5 digits · ENT = confirm · X/C = cancel";
     return;
   }
   if (state.mode === "insert") {
     const entry = Array(MAX_CODE).fill("-").map((d,i) => state.code[i] || d).join("");
-    const insLbl = state.current.insert && state.current.insert.destination
-      ? ("INS " + state.current.insert.destination.code) : "NO INSERT";
-    dtxt(dclip(insLbl, 80, 7, false), 4, 3, {size: 7, colour: DIMC, bold: false});
-    dtxt("INSERT CODE", DOT_W - 4, 3, {size: 7, align: "right"});
-    dtxt(dclip(code, 70, 18), 4, 14, {size: 18});
-    dtxt(entry, DOT_W - 4, 16, {size: 14, align: "right"});
-    if (state.codeError) dtxt(state.codeError, DOT_W / 2, 43, {size: 8, colour: REDC, align: "center"});
-    hint.textContent = "Type code \u00b7 ENT = insert after screens \u00b7 ENT empty = clear \u00b7 X = cancel";
+    const cur = state.current.insert && state.current.insert.destination
+      ? `INS ${esc(state.current.insert.destination.code)}` : "NO INSERT";
+    screen.innerHTML = `<div class="hv-flex">
+      <div class="line"><span class="small dim">${cur}</span><span class="small">INSERT CODE</span></div>
+      <div class="line"><span class="big">${esc(code)}</span><span class="entry">${entry}</span></div>
+      <div class="line"><span class="small err">${state.codeError ? esc(state.codeError) : "&nbsp;"}</span></div>
+    </div>`;
+    hint.textContent = "Type code · ENT = insert after screens · ENT empty = clear · X = cancel";
     return;
   }
   if (state.mode === "depart") {
     const dep = state.current.departure || {};
     const live = (dep.active && (dep.text || dep.time))
-      ? ((dep.text || ("Departing " + dep.time)) + (dep.time && dep.text ? (" \u00b7 " + dep.time) : ""))
+      ? ((dep.text || `Departing ${dep.time}`) + (dep.time && dep.text ? ` · ${dep.time}` : ""))
       : "NO DEPART TIME";
-    dtxt(dclip(live, 90, 7, false), 4, 3, {size: 7, colour: DIMC, bold: false});
-    dtxt("DEPART AT", DOT_W - 4, 3, {size: 7, align: "right"});
-    dtxt(dclip(fmtDepEntry(state.code), 70, 18), 4, 14, {size: 18});
-    dtxt(state.code.join(""), DOT_W - 4, 16, {size: 14, align: "right"});
-    if (state.codeError) dtxt(state.codeError, DOT_W / 2, 43, {size: 8, colour: REDC, align: "center"});
-    hint.textContent = "Type time HHMM e.g. 1510 \u00b7 ENT = set \u00b7 ENT empty = clear \u00b7 X = cancel";
+    screen.innerHTML = `<div class="hv-flex">
+      <div class="line"><span class="small dim">${esc(live)}</span><span class="small">DEPART AT</span></div>
+      <div class="line"><span class="big">${esc(fmtDepEntry(state.code))}</span><span class="entry">${esc(state.code.join(""))}</span></div>
+      <div class="line"><span class="small err">${state.codeError ? esc(state.codeError) : "&nbsp;"}</span></div>
+    </div>`;
+    hint.textContent = "Type time HHMM e.g. 1510 · ENT = set · ENT empty = clear · X = cancel";
     return;
   }
   if (state.mode === "rail_from" || state.mode === "rail_to") {
@@ -808,75 +737,75 @@ function renderScreen() {
     const label = isFrom ? "RAIL FROM" : "RAIL TO";
     const typed = state.railBuf || "";
     const items = state.railMatches.map(railStopLabel);
-    const curRail = state.current.rail;
-    const headLeft = picked ? ("FROM " + picked) : (curRail ? ("RAIL " + (curRail.from_name || "") + ">" + (curRail.to_name || "")) : "RAIL");
-    dtxt(dclip(headLeft, 100, 7, false), 4, 3, {size: 7, colour: DIMC, bold: false});
-    dtxt(label, DOT_W - 4, 3, {size: 7, align: "right"});
-    dtxt(dclip(typed || "---", 90, 15), 4, 12, {size: 15});
-    if (state.codeError) dtxt(state.codeError, DOT_W - 4, 14, {size: 8, colour: REDC, align: "right"});
-    const r = windowRange(items.length, state.railSel, 2);
-    if (!items.length) {
-      dtxt("NO MATCH", 4, 34, {size: 7, bold: false});
-    } else {
-      drows(items.slice(r[0], r[1]), state.railSel - r[0], x => x, 33, 7);
+    const [a, b] = windowRange(items.length, state.railSel, 2);
+    let h = "";
+    for (let i = a; i < b; i++) {
+      h += `<div class="item ${i===state.railSel?"sel":""}"><span>${i===state.railSel?">":" "}</span><span>${esc(items[i])}</span></div>`;
     }
-    hint.textContent = "Digits = T9 letters \u00b7 \u25b2\u25bc choose \u00b7 ENT = pick" + (isFrom ? (state.current.rail ? " \u00b7 X = clear rail" : "") : " \u00b7 \u25c4 = back");
+    const curRail = state.current.rail;
+    const headLeft = picked ? ("FROM " + picked) : (curRail ? `RAIL ${(curRail.from_name||"")}→${(curRail.to_name||"")}` : "RAIL");
+    screen.innerHTML = `<div class="hv-flex rail">
+      <div class="line"><span class="small dim rail-head">${esc(headLeft)}</span><span class="small">${label}</span></div>
+      <div class="line"><span class="big">${esc(typed || "---")}</span>${state.codeError ? `<span class="small err">${esc(state.codeError)}</span>` : ""}</div>
+      <div class="list">${h || `<div class="item"><span>&nbsp;</span><span>NO MATCH</span></div>`}</div>
+    </div>`;
+    hint.textContent = "Digits = T9 letters · ▲▼ choose · ENT = pick" + (isFrom ? (state.current.rail ? " · X = clear rail" : "") : " · ◄ = back");
     return;
   }
   if (state.mode === "services") {
-    dtxt("SELECT SERVICE", 4, 3, {size: 7, colour: DIMC, bold: false});
-    const r = windowRange(state.services.length, state.selSvc, LIST_ROWS);
-    if (!state.services.length) dtxt("NONE", 4, 14, {size: 8, bold: false});
-    else drows(state.services.slice(r[0], r[1]), state.selSvc - r[0], s => ((s.number || "-") + " " + (s.name || "")), 11, 8);
-    hint.textContent = "\u25b2\u25bc choose service \u00b7 \u25ba enter destinations";
+    screen.innerHTML = `<div class="hv-flex" style="justify-content:flex-start">
+      <div class="small dim">SELECT SERVICE</div>
+      ${listHtml(state.services, state.selSvc, s => `${s.number||"-"} ${s.name||""}`)}
+    </div>`;
+    hint.textContent = "▲▼ choose service · ► enter destinations";
     return;
   }
   if (state.mode === "destinations") {
     const sv = state.services[state.selSvc] || {};
-    dtxt(dclip((sv.number || "-") + " " + (sv.name || ""), 100, 7, false), 4, 3, {size: 7, colour: DIMC, bold: false});
-    if (state.listError) dtxt(state.listError, DOT_W - 4, 3, {size: 7, colour: REDC, align: "right"});
-    const dl = sv.destinations || [];
-    const r = windowRange(dl.length, state.selDest, LIST_ROWS);
-    if (!dl.length) dtxt("NONE", 4, 14, {size: 8, bold: false});
-    else drows(dl.slice(r[0], r[1]), state.selDest - r[0], d => ((d.code || "") + " " + (d.name || "")), 11, 8);
-    hint.textContent = "\u25b2\u25bc choose destination \u00b7 ENT = select \u00b7 \u25c4 back";
+    screen.innerHTML = `<div class="hv-flex" style="justify-content:flex-start">
+      <div class="line"><span class="small dim">${esc(sv.number||"-")} ${esc(sv.name||"")}</span><span class="small err">${esc(state.listError)}</span></div>
+      ${listHtml(sv.destinations || [], state.selDest, d => `${d.code||""} ${d.name||""}`)}
+    </div>`;
+    hint.textContent = "▲▼ choose destination · ENT = select · ◄ back";
     return;
   }
   if (state.mode === "admin") {
     const items = ["RELOAD PROGRAM", "SELECT PROGRAM", "CHECK UPDATE"];
     const ap = (state.programs || []).find(p => p.active);
-    dtxt("ADMIN", 4, 3, {size: 7, colour: DIMC, bold: false});
-    drows(items, state.selAdmin, x => x, 12, 8);
-    dtxt(dclip(state.adminMsg || (ap ? (ap.name + " v" + ap.version) : ""), DOT_W - 8, 7, false), 4, 46, {size: 7, bold: false});
-    hint.textContent = "\u25b2\u25bc choose \u00b7 ENT = run \u00b7 X = exit";
+    screen.innerHTML = `<div class="hv-flex" style="justify-content:flex-start">
+      <div class="small dim">ADMIN</div>
+      ${listHtml(items, state.selAdmin, x => x)}
+      <div class="small">${esc(state.adminMsg || (ap ? `${ap.name} v${ap.version}` : ""))}&nbsp;</div>
+    </div>`;
+    hint.textContent = "▲▼ choose · ENT = run · X = exit";
     return;
   }
   if (state.mode === "programs") {
-    dtxt("SELECT PROGRAM", 4, 3, {size: 7, colour: DIMC, bold: false});
-    if (state.adminMsg) dtxt(dclip(state.adminMsg, 70, 7), DOT_W - 4, 3, {size: 7, colour: REDC, align: "right"});
-    const r = windowRange(state.programs.length, state.selProg, LIST_ROWS);
-    if (!state.programs.length) dtxt("NONE", 4, 14, {size: 8, bold: false});
-    else drows(state.programs.slice(r[0], r[1]), state.selProg - r[0], p => ((p.active ? "* " : "  ") + p.name + " v" + p.version), 11, 7);
-    hint.textContent = "\u25b2\u25bc choose program \u00b7 ENT = load \u00b7 \u25c4 back";
+    screen.innerHTML = `<div class="hv-flex" style="justify-content:flex-start">
+      <div class="line"><span class="small dim">SELECT PROGRAM</span><span class="small err">${esc(state.adminMsg)}</span></div>
+      ${listHtml(state.programs, state.selProg, p => `${p.active ? "* " : "  "}${p.name} v${p.version}`)}
+    </div>`;
+    hint.textContent = "▲▼ choose program · ENT = load · ◄ back";
     return;
   }
 
   const ins = state.current.insert;
   const rail = state.current.rail;
-  const railTag = rail ? ("RAIL " + (rail.from_name || "") + ">" + (rail.to_name || "")) : "F+R = rail";
+  const railTag = rail ? `RAIL ${(rail.from_name||"")}→${(rail.to_name||"")}` : "F+R = rail";
   const dep = state.current.departure || {};
-  const depHint = (dep.active && (dep.text || dep.time)) ? (dep.text || ("Departing " + dep.time)) : null;
+  const depHint = (dep.active && (dep.text || dep.time))
+    ? (dep.text || `Departing ${dep.time}`)
+    : null;
   const baseHint = (ins && ins.destination)
-    ? (code + " \u00b7 I = change insert (" + ins.destination.code + ") \u00b7 ENT empty clears \u00b7 D = type code")
-    : (code + " \u00b7 D = type code \u00b7 I = insert page \u00b7 " + railTag + " \u00b7 \u25b2\u25bc = services");
-  hint.textContent = depHint ? (depHint + " \u00b7 F = change \u00b7 " + baseHint) : (baseHint + " \u00b7 F = depart time");
+    ? `${code} · I = change insert (${ins.destination.code}) · ENT empty clears · D = type code`
+    : `${code} · D = type code · I = insert page · ${railTag} · ▲▼ = services`;
+  hint.textContent = depHint ? `${depHint} · F = change · ${baseHint}` : `${baseHint} · F = depart time`;
 
-  // main screen: the live board frame at native resolution (240x40),
-  // exactly what nsl-display is pushing to the sign, plus the code
-  // readout strip underneath
-  dots.style.display = "none"; board.style.display = ""; strip.style.display = "";
-  const insTag = ins && ins.destination ? (" +" + (ins.destination.code || "INS")) : "";
-  drawStrip(code + insTag);
+  // main screen: the live board frame at native resolution (240x40) -
+  // exactly what nsl-display is pushing to the sign. Only the board is
+  // pixels; the code readout underneath stays normal text.
+  const insTag = ins && ins.destination ? ` +${esc(ins.destination.code || "INS")}` : "";
+  screen.innerHTML = `<canvas id="board" width="240" height="40"></canvas><div class="codebar">${esc(code)}${insTag}</div>`;
   loadBoard();
 }
 
