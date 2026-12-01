@@ -1313,6 +1313,7 @@ function editPages(did) {
   $("pd-edit").dataset.edit = "pages:" + did;
   $("pd-edit").scrollIntoView();
   let deletedIds = [];
+  const startIds = pages.map((pg) => pg.id || "").filter(Boolean);
   const renumber = () => [...document.querySelectorAll("#pagerows tr")].forEach((r, i) => r.cells[0].textContent = `P${i + 1}`);
   $("pagerows").addEventListener("click", (e) => {
     const b = e.target.closest("button"); if (!b) return;
@@ -1362,6 +1363,9 @@ function editPages(did) {
       }
       if (order.length > 1) {
         await api(`/api/destinations/${did}/pages/order`, { method: "PUT", body: { order } });
+      }
+      if (startIds.length > 1 && order.length === startIds.length && order.join(",") !== startIds.join(",")) {
+        alert("Pages reordered. Publish a new version and upload it to the bus - the screens update once the bus installs it.");
       }
       openProgram(S.curProg.id);
     } catch (e) { $("page-err").textContent = String(e.message || e); }
