@@ -1298,7 +1298,7 @@ function editPages(did) {
   const d = found.d;
   const pages = (d.pages && d.pages.length ? d.pages : [{ via: d.via || "", dest: d.dest || "" }]);
   let h = `<h3>Board pages - ${esc(d.name)} (${esc(d.code)})</h3>
-    <p class=hint>Each page gets its own via / dest. The boards cycle P1 → P2 → … every few seconds (page time is set in the layout editor). Use ↑ ↓ to reorder. Per-page layouts stay with their page number.</p>
+    <p class=hint>Each page gets its own via / dest. The boards cycle P1 → P2 → … every few seconds (page time is set in the layout editor). Use ↑ ↓ to reorder. Each page keeps its own layout when reordered.</p>
     <table><thead><tr><th>Page</th><th>Via</th><th>Dest board</th><th>Order</th><th></th></tr></thead><tbody id=pagerows>`;
   const rowHtml = (i, pg) => `<td>P${i + 1}</td>
       <td><input data-f=via value="${esc(pg.via || "")}"></td>

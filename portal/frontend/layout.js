@@ -952,12 +952,28 @@ const LayoutEditor = (() => {
         const ids = ordered.map((p) => p.id);
         const t = ids[idx]; ids[idx] = ids[j]; ids[j] = t;
         await apiFn(`/api/destinations/${did}/pages/order`, { method: "PUT", body: { order: ids } });
-        // swap the position values locally; per-page layouts stay with their
-        // page number, and the selected tab follows the moved page
-        const a = ordered[idx], b = ordered[j], tp = a.position;
-        a.position = b.position; b.position = tp;
+        // Whole pages move: swap the position values and carry each page's
+        // design with it (page_elements is keyed by position, like the server
+        // just did). Set the tab directly - switchBoardTab would stash the
+        // live array back under the old key and undo the swap.
+        const a = ordered[idx], b = ordered[j];
+        const ka = String(a.position), kb = String(b.position);
+        const tp = a.position; a.position = b.position; b.position = tp;
+        const pe = ed.lay.page_elements;
+        if (pe) {
+          const ha = Object.prototype.hasOwnProperty.call(pe, ka);
+          const hb = Object.prototype.hasOwnProperty.call(pe, kb);
+          const va = pe[ka], vb = pe[kb];
+          if (ha && hb) { pe[ka] = vb; pe[kb] = va; }
+          else if (ha) { pe[kb] = va; delete pe[ka]; }
+          else if (hb) { pe[ka] = vb; delete pe[kb]; }
+          const nk = String(a.position);
+          if (Object.prototype.hasOwnProperty.call(pe, nk)) ed.lay.elements = pe[nk];
+        }
+        ed.tab = a.position;
+        ed.sel = (ed.lay.elements || []).length ? 0 : -1;
         if (box) box.textContent = "";
-        switchBoardTab(a.position);
+        updateStatus(); drawEditor(); renderProps(); renderOverride();
       } catch (e) { if (box) box.textContent = String(e.message || e); }
     };
     document.getElementById("lay-load").onclick = doLoad;

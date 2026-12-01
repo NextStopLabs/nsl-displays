@@ -778,8 +778,9 @@ def delete_destination_page(pgid: str, u: dict = Depends(current_user)):
 @app.put("/api/destinations/{did}/pages/order")
 def reorder_destination_pages(did: str, body: dict, u: dict = Depends(current_user)):
     """Reorder board pages. Body: {order: [page_id, ...]} with exactly the
-    destination's page ids; positions become 1..N in that order and the base
-    via/dest re-syncs from the new page 1."""
+    destination's page ids; positions become 1..N in that order, each page
+    keeps its own per-display layout (page_elements keys follow the content),
+    and the base via/dest re-syncs from the new page 1."""
     con = db()
     d = con.execute("SELECT * FROM p_destinations WHERE id=?", (did,)).fetchone()
     if not d:
@@ -788,14 +789,37 @@ def reorder_destination_pages(did: str, body: dict, u: dict = Depends(current_us
     order = body.get("order") if isinstance(body, dict) else None
     if not isinstance(order, list) or not order or not all(isinstance(x, str) for x in order):
         raise HTTPException(400, "order must be a non-empty list of page ids")
-    current = [r["id"] for r in con.execute(
-        "SELECT id FROM p_destination_pages WHERE destination_id=?", (did,)).fetchall()]
-    if set(order) != set(current) or len(order) != len(current):
+    old_pos = {r["id"]: r["position"] for r in con.execute(
+        "SELECT id, position FROM p_destination_pages WHERE destination_id=?", (did,)).fetchall()}
+    if set(order) != set(old_pos) or len(order) != len(old_pos):
         raise HTTPException(400, "order must contain exactly the destination's page ids")
+    pos_map = {old_pos[pgid]: i for i, pgid in enumerate(order, 1)}
     for i, pgid in enumerate(order, 1):
         con.execute("UPDATE p_destination_pages SET position=? WHERE id=?", (-i, pgid))
     for i, pgid in enumerate(order, 1):
         con.execute("UPDATE p_destination_pages SET position=? WHERE id=?", (i, pgid))
+    # Whole pages move: carry each display layout's per-page designs along
+    # with the content (page_elements is keyed by position).
+    for lo in con.execute("SELECT id, layout FROM p_layouts WHERE destination_id=?", (did,)).fetchall():
+        try:
+            lj = json.loads(lo["layout"]) if isinstance(lo["layout"], str) else dict(lo["layout"])
+        except Exception:
+            continue
+        pe = lj.get("page_elements")
+        if not isinstance(pe, dict) or not pe:
+            continue
+        new_pe: dict = {}
+        for k, v in pe.items():
+            try:
+                ki = int(k)
+            except (TypeError, ValueError):
+                new_pe[k] = v
+                continue
+            new_pe[str(pos_map.get(ki, ki))] = v
+        if new_pe != pe:
+            lj["page_elements"] = new_pe
+            con.execute("UPDATE p_layouts SET layout=? WHERE id=?",
+                        (json.dumps(lj, separators=(",", ":")), lo["id"]))
     _sync_base_from_pages(con, did)
     con.execute("UPDATE programs SET updated_at=?, updated_by=? WHERE id=?", (_utcnow(), u["id"], d["program_id"]))
     con.commit()
