@@ -180,9 +180,10 @@ const Preview = (() => {
         g.textAlign = el.align === "centre" || el.align === "center" ? "center" : (el.align === "right" ? "right" : "left");
         const bx = el.x, by = el.y, bw = el.w, bh = el.h;
         const ty = el.valign === "middle" ? by + bh / 2 : (el.valign === "bottom" ? by + bh : by);
-        const sc = han ? Math.max(1, Math.min(8, parseInt(el.scale || 1, 10) || 1)) : 1;
+        const sc = Math.max(1, Math.min(8, parseInt(el.scale || 1, 10) || 1));
         const hsp = han ? (() => { const v = parseInt(el.spacing || 0, 10); return isNaN(v) ? 0 : Math.max(-8, Math.min(16, v)); })() : 0;
         const tw1 = han ? H.width(han, text, hsp) : 0;
+        g.font = `${12 * sc}px monospace`;
         const tw = han ? tw1 * sc : g.measureText(text).width;
         const needScroll = el.scroll === "always" || (el.scroll === "if_too_long" && tw > bw);
         const ink = el.colour || AMBER;
@@ -217,7 +218,7 @@ const Preview = (() => {
           continue;
         }
         if (!han && !needScroll) {
-          g.font = "12px monospace";
+          g.font = `${12 * sc}px monospace`;
           g.fillStyle = el.invert ? paper : ink;
           let tx = bx + 1;
           if (g.textAlign === "center") tx = bx + bw / 2;
@@ -241,7 +242,7 @@ const Preview = (() => {
           g.restore();
           continue;
         }
-        g.font = "12px monospace";
+        g.font = `${12 * sc}px monospace`;
         g.fillStyle = el.invert ? paper : ink;
         let tx = bx + 1;
         if (g.textAlign === "center") tx = bx + bw / 2;

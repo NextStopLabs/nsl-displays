@@ -54,19 +54,24 @@ def _load_image(src: str) -> Image.Image | None:
 
 
 def _draw_image(dr: ImageDraw.Draw, img: Image.Image, el: dict):
-    """Draw an image element onto the layout canvas."""
+    """Draw an image element onto the layout canvas.
+
+    Aspect-kept images upscale to fill like the portal preview (smooth
+    BILINEAR, matching the browser's drawImage smoothing); the LED
+    threshold in frame_to_mono snaps the soft edges back to on/off.
+    """
     x, y, ww, hh = int(el["x"]), int(el["y"]), int(el["w"]), int(el["h"])
     keep_aspect = el.get("keep_aspect", True)
     iw, ih = img.size
     if keep_aspect:
-        scale = min(ww / iw, hh / ih, 1) if iw and ih else 0
+        scale = min(ww / iw, hh / ih) if iw and ih else 0
         dw, dh = int(iw * scale), int(ih * scale)
         dx, dy = x + (ww - dw) // 2, y + (hh - dh) // 2
     else:
         dw, dh, dx, dy = ww, hh, x, y
     if dw <= 0 or dh <= 0:
         return
-    resized = img.resize((dw, dh), Image.NEAREST)
+    resized = img.resize((dw, dh), Image.BILINEAR)
     canvas = dr._image
     colour = el.get("colour", AMBER)
     if el.get("tint", True):
@@ -205,7 +210,11 @@ def _tw_for_element(el: dict, text: str) -> int | None:
     except (TypeError, ValueError):
         hh = fh
     try:
-        fnt = _font_for(font_id, min(hh - 2, fh + 4) if hh > 4 else fh)
+        scale = max(1, min(8, int(el.get("scale", 1) or 1)))
+    except (TypeError, ValueError):
+        scale = 1
+    try:
+        fnt = _font_for(font_id, (min(hh - 2, fh + 4) if hh > 4 else fh) * scale)
         probe = ImageDraw.Draw(Image.new("RGB", (8, 8)))
         bbox = probe.textbbox((0, 0), text, font=fnt)
         return int(bbox[2] - bbox[0])
@@ -549,7 +558,11 @@ def render_frame(layout: dict, fields: dict, override_text: str = "",
             tw = _han_width(han, text, spacing)
         else:
             fh = FONT_HEIGHTS.get(font_id, 12)
-            fnt = _font_for(font_id, min(hh - 2, fh + 4) if hh > 4 else fh)
+            try:
+                tscale = max(1, min(8, int(el.get("scale", 1) or 1)))
+            except (TypeError, ValueError):
+                tscale = 1
+            fnt = _font_for(font_id, (min(hh - 2, fh + 4) if hh > 4 else fh) * tscale)
             # measure
             bbox = dr.textbbox((0, 0), text, font=fnt)
             tw = bbox[2] - bbox[0]

@@ -274,7 +274,7 @@ A JSON object of extra named board fields, for example `{"note": "Via Tamworth"}
 | `x`, `y`, `w`, `h` | Pixels; elements may extend past the display (e.g. a scrolling field wider than the board) - validation warns and every renderer clips them |
 | `allow_overflow` | Optional layout-level `true` marking out-of-bounds elements as deliberate (kept for backwards compatibility; overflow only ever warns) |
 | `font` | Pixel font id, or `han-<STEM>` for a Hanover bitmap font (1:1 pixels, see README §19.1). Unknown font falls back to a default and raises a warning |
-| `scale` | Integer 1–8, default 1. Integer-upscales Hanover glyphs (ignored by pixel fonts) |
+| `scale` | Integer 1–8, default 1. Integer-upscales Hanover glyphs (×2 smoothed with a Scale2x diagonal fill); multiplies built-in pixel-font size |
 | `spacing` | Integer −8…16 pixels, default 0. Extra tracking between Hanover glyphs (negative tightens; ignored by pixel fonts) |
 | `colour` | Hex RGB |
 | `align` / `valign` | `left` `centre` `right` / `top` `middle` `bottom` |

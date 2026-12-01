@@ -404,14 +404,14 @@ const LayoutEditor = (() => {
         if (!text) continue;
         const han = hanover.isHan(el.font) ? hanGet(el.font) : null;
         const px = fontPx(el);
-        g.font = `${px}px monospace`;
+        const sc = hanScale(el); // honoured by han bitmaps and built-in fonts alike
+        g.font = `${px * sc}px monospace`;
         const ink = el.colour || AMBER;
         const paper = lay.background || "#000000";
         g.textBaseline = el.valign === "middle" ? "middle" : (el.valign === "bottom" ? "bottom" : "top");
         g.textAlign = cssAlign(el.align || "left");
         const bx = el.x, by = el.y, bw = el.w, bh = el.h;
         const ty = el.valign === "middle" ? by + bh / 2 : (el.valign === "bottom" ? by + bh : by);
-        const sc = han ? hanScale(el) : 1;
         const hsp = han ? hanSpacing(el) : 0;
         const tw = han ? hanWidth(han, text, hsp) * sc : g.measureText(text).width;
         const needScroll = el.scroll === "always" || (el.scroll === "if_too_long" && tw > bw);
