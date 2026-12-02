@@ -2661,6 +2661,16 @@ async def portal_live(ws: WebSocket, cid: str):
 # serve static frontend (portal UI) if built
 FRONT = os.path.normpath(os.path.join(os.path.dirname(__file__), "..", "frontend"))
 if os.path.isdir(FRONT):
+    # Real URL pages for each portal section (reloadable/bookmarkable):
+    # /static/<section> serves the same SPA shell; the frontend reads the
+    # path on boot and opens that section. Registered before the /static
+    # mount so they win over StaticFiles (which would 404 them).
+    for _section in ("programs", "codes", "controllers", "audio", "tfl", "remote", "nextstop", "fonts", "pins"):
+        for _suffix in ("", "/"):
+            @app.get(f"/static/{_section}{_suffix}", include_in_schema=False)
+            def _section_page():
+                return FileResponse(os.path.join(FRONT, "index.html"))
+
     app.mount("/static", StaticFiles(directory=FRONT, html=True), name="static")
 
     @app.get("/", include_in_schema=False)

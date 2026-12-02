@@ -365,20 +365,39 @@ async function doCreate() {
   } catch (e) { $("su-err").textContent = String(e.message || e); }
 }
 
-// ---------- sidebar navigation ----------
+// ---------- sidebar navigation (real URL pages: /static/<section>) ----------
+const SECTIONS = ["programs", "codes", "controllers", "audio", "tfl", "remote", "nextstop", "fonts", "pins"];
+function sectionFromPath() {
+  const parts = location.pathname.split("/").filter(Boolean);
+  const last = parts.length ? parts[parts.length - 1] : "";
+  return SECTIONS.includes(last) ? last : null;
+}
+function sectionUrl(name) {
+  const dir = location.pathname.replace(/\/[^/]*$/, "/");
+  return dir + name;
+}
+function navigate(name, push = true) {
+  if (!SECTIONS.includes(name)) name = "programs";
+  showSection(name);
+  if (push) { try { history.pushState({ section: name }, "", sectionUrl(name)); } catch (e) { /* file:// etc: section still switches */ } }
+  LayoutEditor.stop();
+  Preview.stop();
+  if (name === "remote") refreshUpdateStatus();
+  if (name === "pins") loadPins();
+}
 function showSection(name) {
   ["programs", "codes", "controllers", "audio", "tfl", "remote", "nextstop", "fonts", "pins"].forEach((n) => { $("tab-" + n).style.display = (n === name) ? "" : "none"; });
   if (name === "nextstop" && window.NextStopTab) NextStopTab.init();
   if (name === "fonts" && window.FontsTab) FontsTab.init();
   document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("on", b.dataset.section === name));
 }
-document.querySelectorAll(".nav-item").forEach((t) => t.addEventListener("click", () => {
-  showSection(t.dataset.section);
-  LayoutEditor.stop();
-  Preview.stop();
-  if (t.dataset.section === "remote") refreshUpdateStatus();
-  if (t.dataset.section === "pins") loadPins();
+document.querySelectorAll(".nav-item").forEach((t) => t.addEventListener("click", (e) => {
+  e.preventDefault();
+  navigate(t.dataset.section);
 }));
+window.addEventListener("popstate", () => {
+  navigate(sectionFromPath() || "programs", false);
+});
 
 // ---------- programs ----------
 async function loadAll() {
@@ -2655,6 +2674,6 @@ $("btn-logout").addEventListener("click", () => {
 $("orgsel").addEventListener("change", () => {
   S.org = $("orgsel").value; localStorage.setItem("nsl_org", S.org); loadAll();
 });
-showSection("programs");
+showSection(sectionFromPath() || "programs");
 Tfl.wire();
 refreshMe();
