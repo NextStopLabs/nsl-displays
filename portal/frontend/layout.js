@@ -165,6 +165,14 @@ const LayoutEditor = (() => {
   function orderedBoardPages() {
     return [...(ed.pages || [])].sort((a, b) => (a.position || 0) - (b.position || 0));
   }
+  function tabPage() {
+    if (!ed || !ed.pages) return null;
+    return ed.pages.find((p) => p.position === ed.tab) || null;
+  }
+  function tabSecsLabel(pg) {
+    const v = parseFloat(pg && pg.seconds);
+    return v > 0 ? ` · ${v}s` : "";
+  }
   function boardPosForSlot(slot) {
     const ordered = orderedBoardPages();
     if (!ordered.length) return 0;
@@ -185,7 +193,7 @@ const LayoutEditor = (() => {
     if (!pe[newPos]) pe[newPos] = JSON.parse(JSON.stringify(ed.lay.elements || []));
     ed.lay.elements = pe[newPos];
     ed.sel = (ed.lay.elements || []).length ? 0 : -1;
-    updateStatus(); drawEditor(); renderProps(); renderOverride();
+    updateStatus(); drawEditor(); renderProps(); renderOverride(); syncPageTab();
   }
   function ensurePageLayouts() {
     // Seed each board page with its own copy of the default layout.
@@ -217,7 +225,7 @@ const LayoutEditor = (() => {
     if (mv) mv.style.display = ordered.length > 1 ? "" : "none";
     if (ordered.length <= 1) { box.innerHTML = `<span class=hint>Single board page.</span>`; return; }
     box.innerHTML = ordered.map((pg) =>
-      `<button class="${ed.tab === pg.position ? "on" : ""}" data-btab="${pg.position}" title="Arrange board page ${pg.position}">P${pg.position}</button>`).join("");
+      `<button class="${ed.tab === pg.position ? "on" : ""}" data-btab="${pg.position}" title="Arrange board page ${pg.position}${tabSecsLabel(pg) || " (default time)"}">P${pg.position}${tabSecsLabel(pg)}</button>`).join("");
     box.querySelectorAll("[data-btab]").forEach((b) => b.onclick = () => {
       switchBoardTab(parseInt(b.dataset.btab, 10));
     });
@@ -225,6 +233,41 @@ const LayoutEditor = (() => {
   function syncPageSeconds() {
     const box = document.getElementById("lay-seconds");
     if (box && ed && ed.lay) ed.lay.page_seconds = Math.max(1, parseInt(box.value || "3", 10));
+  }
+  function syncPageTab() {
+    const box = document.getElementById("lay-pageseconds");
+    if (!box || !ed) return;
+    const pg = tabPage();
+    if (!pg || !pg.id) {
+      box.value = "";
+      box.disabled = true;
+      box.title = pg ? "Save this board page first (Destinations tab), then set its time" : "";
+      return;
+    }
+    box.disabled = false;
+    box.title = "";
+    const v = parseFloat(pg.seconds);
+    box.value = v > 0 ? String(v) : "";
+  }
+  async function savePageTabSeconds() {
+    const box = document.getElementById("lay-pageseconds");
+    if (!box || !ed) return;
+    const pg = tabPage();
+    errFn("");
+    if (!pg || !pg.id) { errFn("Save this board page first (Destinations tab), then set its time."); syncPageTab(); return; }
+    const raw = (box.value || "").trim();
+    let seconds = null;
+    if (raw !== "") {
+      seconds = parseFloat(raw);
+      if (!(seconds >= 0.5 && seconds <= 600)) { errFn("Page seconds must be 0.5-600 or blank."); syncPageTab(); return; }
+    }
+    // Optimistic local update so preview labels refresh instantly; the
+    // authoritative save below overwrites on mismatch via reload.
+    pg.seconds = seconds;
+    updateStatus();
+    try {
+      await ed.apiFn(`/api/destination-pages/${pg.id}`, { method: "PUT", body: { seconds } });
+    } catch (e) { errFn(String(e.message || e)); }
   }
   function syncOverflow() {
     const box = document.getElementById("lay-overflow");
@@ -838,10 +881,14 @@ const LayoutEditor = (() => {
               <button id=lay-tabright title="Move this board page later">▶</button>
               <span class=hint>Reorder pages</span>
             </div>
+            <div class=row style="margin-top:6px">
+              <div style="flex:0 0 110px"><label>Page seconds</label><input id=lay-pageseconds type=number min=0.5 max=600 step=0.5 placeholder="auto"></div>
+            </div>
+            <div class=hint>How long this board page holds (empty = default below). Saved straight to the destination page.</div>
             <div class=row>
               <div style="flex:0 0 110px"><label>Default seconds</label><input id=lay-seconds class=page-seconds type=number min=1 step=1 value=3></div>
             </div>
-            <div class=hint>Used when a board page has no per-page time (Destinations → Pages → Seconds).</div>
+            <div class=hint>Used when a board page has no per-page time (also editable in Destinations → Pages → Seconds).</div>
             <div class="row" id=lay-copy-row style="display:none;margin-top:8px">
               <div class=col>
                 <label>Copy page layout</label>
@@ -930,7 +977,7 @@ const LayoutEditor = (() => {
         loadFields(); readFields();
         const ovBox = document.getElementById("lay-overflow");
         if (ovBox) { ovBox.checked = !!ed.lay.allow_overflow; }
-        updateStatus(); drawEditor(); renderProps(); renderOverride();
+        updateStatus(); drawEditor(); renderProps(); renderOverride(); syncPageTab();
       } catch (e) { document.getElementById("lay-err").textContent = String(e.message || e); }
     };
     const moveBoardTab = async (dir) => {
@@ -966,7 +1013,7 @@ const LayoutEditor = (() => {
         ed.tab = a.position;
         ed.sel = (ed.lay.elements || []).length ? 0 : -1;
         if (box) box.textContent = "";
-        updateStatus(); drawEditor(); renderProps(); renderOverride();
+        updateStatus(); drawEditor(); renderProps(); renderOverride(); syncPageTab();
       } catch (e) { if (box) box.textContent = String(e.message || e); }
     };
     document.getElementById("lay-load").onclick = doLoad;
@@ -981,7 +1028,7 @@ const LayoutEditor = (() => {
       ensurePageLayouts();
       ed.sel = (ed.lay.elements || []).length ? 0 : -1;
       syncLayoutSettings();
-      updateStatus(); drawEditor(); renderProps(); renderOverride();
+      updateStatus(); drawEditor(); renderProps(); renderOverride(); syncPageTab();
     };
     document.getElementById("lay-addfield").onclick = () => addElement("field");
     document.getElementById("lay-addtext").onclick = () => addElement("text");
@@ -1032,6 +1079,7 @@ const LayoutEditor = (() => {
     document.getElementById("lay-elup").onclick = () => moveEl(-1);
     document.getElementById("lay-eldown").onclick = () => moveEl(1);
     document.getElementById("lay-seconds").addEventListener("input", syncPageSeconds);
+    document.getElementById("lay-pageseconds").addEventListener("change", savePageTabSeconds);
     document.getElementById("lay-overflow").addEventListener("change", syncOverflow);
     document.getElementById("lay-fitbtn").onclick = () => {
       if (!ed.lay) return;
@@ -1065,7 +1113,7 @@ const LayoutEditor = (() => {
         ed.sel = (ed.lay.elements || []).length ? 0 : -1;
         document.getElementById("lay-err").textContent = "";
         syncLayoutSettings();
-        updateStatus(); drawEditor(); renderProps(); renderOverride();
+        updateStatus(); drawEditor(); renderProps(); renderOverride(); syncPageTab();
       } catch (e) { document.getElementById("lay-err").textContent = "Invalid JSON: " + e.message; }
     };
     document.getElementById("lay-save").onclick = async () => {
@@ -1150,7 +1198,7 @@ const LayoutEditor = (() => {
     document.getElementById("lay-seconds").value = ed.lay.page_seconds || 3;
     const ovBox2 = document.getElementById("lay-overflow");
     if (ovBox2) { ovBox2.checked = !!ed.lay.allow_overflow; }
-    updateStatus(); drawEditor(); renderProps(); renderOverride();
+    updateStatus(); drawEditor(); renderProps(); renderOverride(); syncPageTab();
     return true;
   }
 
