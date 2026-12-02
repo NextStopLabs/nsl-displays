@@ -54,7 +54,8 @@
   </div>
 
   <div class=workspace id=mainview style="display:none">
-    <aside class=sidebar>
+    <aside class=sidebar id=sidebar>
+      <div id=global-nav>
       <div class=section>
         <h2>Build</h2>
         <nav class=nav id=main-nav>
@@ -74,6 +75,8 @@
           <a class=nav-item data-section=pins href="pins">GPIO pins</a>
         </nav>
       </div>
+      </div>
+      <div id=prog-nav style="display:none"></div>
     </aside>
 
     <main class=main>

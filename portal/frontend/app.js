@@ -402,6 +402,14 @@ async function doCreate() {
 
 // ---------- sidebar navigation (real URL pages: /static/<section>) ----------
 const SECTIONS = ["programs", "codes", "controllers", "audio", "tfl", "remote", "nextstop", "fonts", "pins"];
+const PROG_PAGES = [
+  { id: "services", label: "Services" },
+  { id: "displays", label: "Displays" },
+  { id: "layouts", label: "Layouts" },
+  { id: "gpio", label: "GPIO inputs" },
+  { id: "preview", label: "Preview" },
+  { id: "publish", label: "Publish & Upload" },
+];
 function sectionFromPath() {
   const parts = location.pathname.split("/").filter(Boolean);
   const last = parts.length ? parts[parts.length - 1] : "";
@@ -429,6 +437,9 @@ function setTitle(t) {
 }
 function navigate(name, push = true) {
   if (!SECTIONS.includes(name)) name = "programs";
+  S.curProg = null; S.curDest = null;
+  if (S.progView) S.progView = null;
+  showGlobalSidebar();
   showSection(name);
   setTitle(name === "programs" ? "" : name[0].toUpperCase() + name.slice(1));
   if (push) setURL(name);
@@ -445,13 +456,17 @@ function showSection(name) {
   if (name === "fonts" && window.FontsTab) FontsTab.init();
   document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("on", b.dataset.section === name));
 }
+function showGlobalSidebar() {
+  const g = $("global-nav"), pn = $("prog-nav");
+  if (g) g.style.display = "";
+  if (pn) { pn.style.display = "none"; pn.innerHTML = ""; }
+}
 document.querySelectorAll(".nav-item").forEach((t) => t.addEventListener("click", (e) => {
   e.preventDefault();
-  S.curProg = null; S.curDest = null;
   navigate(t.dataset.section);
 }));
 
-// ---------- deep links: /static/<pid>/[/dests[/<code>[/display|stops|pages]]] ----------
+// ---------- deep links: /static/<pid>/[services[/<sid>]|displays|layouts|gpio|preview|publish|dests[/<code>[/display|stops|pages]]] ----------
 let pendingDeep = null;
 function parseRoute() {
   const parts = location.pathname.split("/").filter(Boolean);
@@ -459,15 +474,24 @@ function parseRoute() {
   const segs = si >= 0 ? parts.slice(si + 1) : parts.slice(1);
   if (!segs.length) return { kind: "home" };
   if (SECTIONS.includes(segs[0])) return { kind: "section", section: segs[0] };
-  const link = { kind: "deep", section: "programs", pid: segs[0] || null };
-  if (segs[1] === undefined || segs[1] === "") return link;
-  if (segs[1] !== "dests") return link;
+  const link = { kind: "deep", section: "programs", pid: segs[0] || null, page: "services" };
+  const rest = segs.slice(1);
+  if (!rest.length || (rest.length === 1 && rest[0] === "")) return link;
+  const r0 = rest[0];
+  if (r0 === "services") {
+    if (rest[1]) { link.page = "service"; link.serviceId = decodeURIComponent(rest[1]); }
+    else link.page = "services";
+    return link;
+  }
+  if (["displays", "layouts", "gpio", "preview", "publish"].includes(r0)) { link.page = r0; return link; }
+  if (r0 !== "dests") return link;
   link.tab = "destinations";
-  if (segs[2] === undefined || segs[2] === "") return link;
-  link.code = decodeURIComponent(segs[2]);
-  if (segs[3] === undefined || segs[3] === "") return link;
-  if (["display", "stops", "pages"].includes(segs[3])) { link.view = segs[3]; return link; }
-  link.badView = segs[3];
+  if (rest[1] === undefined || rest[1] === "") { link.page = "services"; return link; }
+  link.page = "dest";
+  link.code = decodeURIComponent(rest[1]);
+  if (rest[2] === undefined || rest[2] === "") { link.view = null; return link; }
+  if (["display", "stops", "pages"].includes(rest[2])) { link.view = rest[2]; return link; }
+  link.badView = rest[2];
   return link;
 }
 function findDestByCode(code) {
@@ -488,50 +512,78 @@ function destURL(pid, code, view) {
   if (view) u += view;
   return u;
 }
+function progPageURL(pid, page, extra) {
+  const base = `${encodeURIComponent(pid)}/`;
+  if (!page || page === "services") return base;
+  if (page === "service" && extra) return `${encodeURIComponent(pid)}/services/${encodeURIComponent(extra)}`;
+  return `${encodeURIComponent(pid)}/${page}`;
+}
 async function resolveDeep(link) {
-  // Open a program + optional destination view from a deep URL.
+  // Open a program + route to its sub-page from a deep URL.
   try {
-    await openProgram(link.pid, { fresh: true });
+    await openProgram(link.pid, { fresh: true, page: link.page || "services", serviceId: link.serviceId, destCode: link.code, destView: link.view });
   } catch (e) {
     err(`Program not found (${String(e.message || e)})`);
     setTitle("");
     return;
   }
   setTitle(S.curProg.name || "");
-  if (!link.code) return;
-  const found = findDestByCode(link.code);
-  if (!found) {
-    err(`Destination ${link.code} is not in this program.`);
-    setTitle(S.curProg.name || "");
-    return;
+  if (link.page === "dest") {
+    const found = findDestByCode(link.code);
+    if (!found) {
+      err(`Destination ${link.code} is not in this program.`);
+      setTitle(S.curProg.name || "");
+      return;
+    }
+    if (link.badView) {
+      err(`Unknown page "${link.badView}" - this destination has display, stops and pages.`);
+      setTitle(S.curProg.name || "");
+      return;
+    }
+    S.curDest = found.d;
+    if (!link.view) {
+      // legacy /dests/<code>/ link: land on the service and flash the row
+      S.progView = { page: "service", serviceId: found.s.id, flashCode: found.d.code };
+      setURL(progPageURL(S.curProg.id, "service", found.s.id));
+      renderProgram();
+      flashDestRow(found.d.code);
+      setTitle(`${found.d.code} ${found.d.name || ""}`.trim());
+      return;
+    }
+    setTitle(`${found.d.code} ${found.d.name || ""}${link.view ? " - " + link.view : ""}`.trim());
   }
-  if (link.badView) {
-    err(`Unknown page "${link.badView}" - this destination has display, stops and pages.`);
-    setTitle(S.curProg.name || "");
-    return;
-  }
-  S.curDest = found.d;
-  setTitle(`${found.d.code} ${found.d.name || ""}`.trim());
-  if (!link.view) {
-    flashDestRow(found.d.code);
-    return;
-  }
-  LayoutEditor.stop();
-  if (link.view === "display") await editLayout(found.d.id, null, null, () => backToDest(found.d.id));
-  else if (link.view === "stops") editStops(found.d.id);
-  else if (link.view === "pages") editPages(found.d.id);
-  setTitle(`${found.d.code} ${found.d.name || ""} - ${link.view}`.trim());
 }
-async function goProgram(pid) {
-  await openProgram(pid, { fresh: true });
-  setURL(`${encodeURIComponent(pid)}/`);
+async function goProgram(pid, page) {
+  await openProgram(pid, { fresh: true, page: page || "services" });
+  setURL(progPageURL(pid, page || "services"));
   setTitle(S.curProg.name || "");
+}
+function goProgPage(pid, page, extra) {
+  return (async () => {
+    if (!S.curProg || S.curProg.id !== pid) {
+      await openProgram(pid, { fresh: true, page, serviceId: extra });
+    } else {
+      S.progView = S.progView || {};
+      S.progView.page = page;
+      if (page === "service") S.progView.serviceId = extra;
+      renderProgram();
+    }
+    setURL(progPageURL(pid, page, extra));
+    LayoutEditor.stop();
+    if (S.curProg) setTitle(`${S.curProg.name || ""} - ${page}`);
+  })();
+}
+function goService(pid, sid) {
+  return goProgPage(pid, "service", sid);
 }
 function goDest(pid, code, view) {
   // navigate() helper: callers are all async contexts; returns a promise
   return (async () => {
-    if (!S.curProg || S.curProg.id !== pid || $("progdetail").style.display === "none") {
-      await openProgram(pid, { fresh: true });
+    if (!S.curProg || S.curProg.id !== pid) {
+      await openProgram(pid, { fresh: true, page: "dest", destCode: code, destView: view || null });
+    } else {
+      S.progView = { page: "dest", destCode: code, destView: view || null };
+      renderProgram();
     }
     LayoutEditor.stop();
     const found = findDestByCode(code);
@@ -543,32 +595,47 @@ function goDest(pid, code, view) {
     }
     S.curDest = found.d;
     if (!view) {
-      $("pd-edit").innerHTML = "";
-      $("pd-edit").dataset.edit = "";
-      setURL(destURL(pid, code));
+      // no-view deep link lands on the service and flashes the row
+      S.progView = { page: "service", serviceId: found.s.id, flashCode: code };
+      setURL(progPageURL(pid, "service", found.s.id));
+      renderProgram();
+      flashDestRow(code);
       setTitle(`${found.d.code} ${found.d.name || ""}`.trim());
-      flashDestRow(found.d.code);
       return;
     }
     setURL(destURL(pid, code, view));
-    if (view === "display") await editLayout(found.d.id, null, null, () => backToDest(found.d.id));
-    else if (view === "stops") editStops(found.d.id);
-    else if (view === "pages") editPages(found.d.id);
     setTitle(`${found.d.code} ${found.d.name || ""} - ${view}`.trim());
   })();
 }
+function backToService() {
+  const v = S.progView || {};
+  const f = v.destCode ? findDestByCode(v.destCode) : null;
+  const sid = (f && f.s.id) || v.serviceId;
+  if (S.curProg && sid) {
+    setURL(progPageURL(S.curProg.id, "service", sid));
+    S.progView = { page: "service", serviceId: sid };
+    renderProgram();
+    setTitle(S.curProg.name || "");
+  } else if (S.curProg) {
+    setURL(progPageURL(S.curProg.id, "services"));
+    S.progView = { page: "services" };
+    renderProgram();
+  }
+}
 function backToDest(did) {
-  // Layout editor Close: land back on the destination's own page.
+  // Layout editor Close: land back on the service (keeps sidebar dest list).
   const f = findDest(did);
   if (S.curProg && f) {
-    setURL(destURL(S.curProg.id, f.d.code));
-    setTitle(`${f.d.code} ${f.d.name || ""}`.trim());
+    S.progView = { page: "service", serviceId: f.s.id, flashCode: f.d.code };
+    setURL(progPageURL(S.curProg.id, "service", f.s.id));
+    renderProgram();
+    flashDestRow(f.d.code);
+    setTitle(S.curProg.name || "");
   }
 }
 window.addEventListener("popstate", () => {
   const r = parseRoute();
   if (r.kind === "section" || r.kind === "home") {
-    S.curProg = null; S.curDest = null;
     navigate(r.kind === "section" ? r.section : "programs", false);
     setTitle("");
     return;
@@ -625,21 +692,46 @@ $("btn-newprog").addEventListener("click", async () => {
   } catch (e) { err(String(e.message || e)); }
 });
 
+/* New program system: sidebar nav + clickable services + display as own page.
+   Replaces openProgram/captureView/renderProgram (lines 686-1492 in app.js).
+   Depends on globals from app.js: $, esc, api, err, svcSorted, destSorted,
+   audioOptions, wireGpioTab, wireBustimesImport, findDest, editStops,
+   editPages, editLayout, refreshUploadStatus, upStatusText, playClip,
+   playSequence, S, Preview, LayoutEditor, setURL, setTitle, showSection,
+   progPageURL, destURL, goDest, goProgPage, goService, backToService. */
+
 async function openProgram(pid, opts) {
   err("");
-  if ((opts && opts.fresh) || pid !== (S.curProg && S.curProg.id)) S.view = {};
+  opts = opts || {};
+  const fresh = !!(opts.fresh || pid !== (S.curProg && S.curProg.id));
+  if (fresh) {
+    S.view = {};
+    S.progView = {
+      page: opts.page || "services",
+      serviceId: opts.serviceId || null,
+      destCode: opts.destCode || null,
+      destView: opts.destView || null,
+      flashCode: null,
+    };
+  }
   const p = await api("/api/programs/" + pid);
   S.curProg = p; S.curDest = null;
+  // Clamp stale selections after reloads (service/dest deleted elsewhere).
+  const v = S.progView || (S.progView = { page: "services" });
+  if (v.serviceId && !(p.services || []).some((s) => s.id === v.serviceId)) {
+    v.serviceId = null;
+    if (v.page === "service") v.page = "services";
+  }
+  if (v.destCode && ![...(p.services || [])].some((s) => (s.destinations || []).some((d) => String(d.code) === String(v.destCode)))) {
+    v.destCode = null; v.destView = null;
+    if (v.page === "dest") v.page = "services";
+  }
+  if (S.curProg && !S.progView.page) S.progView.page = "services";
   $("progdetail").style.display = "";
   renderProgram();
 }
-/* Keep the user's place across openProgram reloads (every save reloads):
-   active tab, open layout (destination + display + board tab), pages/stops
-   pane, and preview destination + stop. Fresh program opens reset it. */
 function captureView() {
   const v = S.view || (S.view = {});
-  const on = document.querySelector("#pd-tabs .tab.on");
-  if (on) v.tab = on.dataset.pdtab;
   const pvSel = $("pv-dest");
   if (pvSel && pvSel.value) v.pvDid = pvSel.value;
   if (Preview._did) { v.pvDid = Preview._did; v.pvPos = Preview._pos || 1; }
@@ -648,332 +740,230 @@ function captureView() {
     v.edit = null;
   } else {
     v.lay = null;
-    const m = ($("pd-edit") && $("pd-edit").dataset.edit || "").split(":");
-    v.edit = (m.length === 2 && (m[0] === "pages" || m[0] === "stops") && m[1]) ? { kind: m[0], did: m[1] } : null;
   }
 }
+
+function progCrumb(items) {
+  // items: [[label, urlOrNull], ...]
+  return `<div class=crumb>` + items.map(([label, url], i) => {
+    const sep = i ? `<span class=sep>›</span>` : "";
+    return sep + (url ? `<a href="#" data-crumb="${esc(url)}">${esc(label)}</a>` : `<span>${esc(label)}</span>`);
+  }).join("") + `</div>`;
+}
+function wireCrumbs(root) {
+  root.querySelectorAll("[data-crumb]").forEach((a) => a.onclick = (e) => {
+    e.preventDefault();
+    const u = a.dataset.crumb;
+    // crumb tokens are "kind|page|extra" — keeps portalBase logic in one place.
+    const [kind, page, extra] = u.split("|");
+    if (kind === "programs") { navigate("programs"); return; }
+    if (kind === "prog") { goProgPage(S.curProg.id, page, extra || null); return; }
+    if (kind === "service") { goService(S.curProg.id, page); return; }
+  });
+}
+
+function renderProgSidebar() {
+  const g = $("global-nav"), pn = $("prog-nav");
+  const p = S.curProg;
+  if (!p) { if (g) g.style.display = ""; if (pn) { pn.style.display = "none"; pn.innerHTML = ""; } return; }
+  if (g) g.style.display = "none";
+  if (!pn) return;
+  pn.style.display = "";
+  const v = S.progView || { page: "services" };
+  const svcCount = (p.services || []).length;
+  const destCount = (p.services || []).reduce((n, s) => n + ((s.destinations || []).length), 0);
+  const navItem = (id, label, count) => {
+    const on = (v.page === id || (id === "services" && (v.page === "service" || v.page === "dest"))) ? " on" : "";
+    return `<a href="#" class="nav-item${on}" data-pnav="${id}">${esc(label)}${count != null ? ` <span class=hint>(${count})</span>` : ""}</a>`;
+  };
+  // ---- Display page: sidebar becomes the other dests in this service ----
+  if (v.page === "dest") {
+    const found = v.destCode ? findDestByCode(v.destCode) : null;
+    const svc = found ? found.s : (p.services || []).find((s) => s.id === v.serviceId);
+    const dests = svc ? destSorted(svc.destinations) : [];
+    let h = `<div class=section><a href="#" class=back-link data-pnav-back="service">← Service ${esc(svc ? svc.number : "")}</a>`;
+    h += `<div class=prog-name>${esc(p.name)}</div><div class=prog-meta>Service ${esc(svc ? (svc.number + (svc.name ? " – " + svc.name : "")) : "—")} · ${dests.length} dest(s)</div></div>`;
+    h += `<div class=section><h2>Destinations in this service</h2><div class=side-dest-list>`;
+    h += dests.map((d) => {
+      const on = found && found.d.id === d.id ? " on" : "";
+      return `<a href="#" class="${on.trim()}" data-side-dest="${esc(d.code)}"><span class=code>${esc(d.code)}</span>${esc(d.name || d.dest || "—")}</a>`;
+    }).join("") || `<span class=hint>No destinations in this service.</span>`;
+    h += `</div></div>`;
+    h += `<div class=section><h2>Program</h2><nav class=nav>`;
+    h += navItem("services", "Services", svcCount) + navItem("displays", "Displays", (p.displays || []).length)
+      + navItem("layouts", "Layouts", (p.templates || []).length) + navItem("gpio", "GPIO inputs", (p.gpio_rules || []).length)
+      + navItem("preview", "Preview") + navItem("publish", "Publish & Upload", "v" + (p.published_version || 0));
+    h += `</nav></div>`;
+    pn.innerHTML = h;
+    pn.querySelectorAll("[data-pnav]").forEach((a) => a.onclick = (e) => { e.preventDefault(); goProgPage(p.id, a.dataset.pnav); });
+    const back = pn.querySelector("[data-pnav-back]");
+    if (back) back.onclick = (e) => { e.preventDefault(); backToService(); };
+    pn.querySelectorAll("[data-side-dest]").forEach((a) => a.onclick = (e) => {
+      e.preventDefault();
+      const view = (S.progView && S.progView.destView) || "display";
+      goDest(p.id, a.dataset.sideDest, view);
+    });
+    return;
+  }
+  // ---- Default program nav (replaces the old tab bar) ----
+  let h = `<div class=section><a href="#" class=back-link id=prog-back>← All programs</a>`;
+  h += `<div class=prog-name>${esc(p.name)}</div><div class=prog-meta>width ${esc(p.px_width)} px · v${esc(p.published_version || 0)} · ${svcCount} service(s) · ${destCount} dest(s)</div></div>`;
+  h += `<div class=section><h2>Program</h2><nav class=nav id=prog-side-nav>`;
+  h += navItem("services", "Services", svcCount);
+  h += navItem("displays", "Displays", (p.displays || []).length);
+  h += navItem("layouts", "Layouts", (p.templates || []).length);
+  h += navItem("gpio", "GPIO inputs", (p.gpio_rules || []).length);
+  h += navItem("preview", "Preview");
+  h += navItem("publish", "Publish & Upload", "v" + (p.published_version || 0));
+  h += `</nav></div>`;
+  // quick service jump list under Services
+  if (svcCount) {
+    h += `<div class=section><h2>Services</h2><div class=side-dest-list>`;
+    for (const s of svcSorted(p.services)) {
+      const on = v.page === "service" && v.serviceId === s.id ? " on" : "";
+      h += `<a href="#" class="${on.trim()}" data-side-svc="${s.id}"><b>${esc(s.number)}</b>${s.name ? " " + esc(s.name) : ""} <span class=hint>(${(s.destinations || []).length})</span></a>`;
+    }
+    h += `</div></div>`;
+  }
+  pn.innerHTML = h;
+  $("prog-back").onclick = (e) => { e.preventDefault(); navigate("programs"); };
+  pn.querySelectorAll("[data-pnav]").forEach((a) => a.onclick = (e) => { e.preventDefault(); goProgPage(p.id, a.dataset.pnav); });
+  pn.querySelectorAll("[data-side-svc]").forEach((a) => a.onclick = (e) => { e.preventDefault(); goService(p.id, a.dataset.sideSvc); });
+}
+
 function renderProgram() {
   captureView();
   LayoutEditor.stop();
   Preview.stop();
   const p = S.curProg;
-  const flat = [];
-  for (const s of svcSorted(p.services)) for (const d of destSorted(s.destinations)) flat.push({ s, d });
-  flat.sort((a, b) => cmpSvcNum(a.s, b.s) || cmpDestCode(a.d, b.d));
-  const dispName = (d, s) => [d.num || s.number, d.via, d.dest].filter(Boolean).join(" · ") || d.name;
+  if (!p) return;
+  showSection("programs");
+  $("progdetail").style.display = "";
+  const v = S.progView || (S.progView = { page: "services" });
+  renderProgSidebar();
+  const body = $("pd-body");
+  wireCrumbsAtTop: {
+    // placeholder to keep label unique; real wiring happens per-page.
+  }
+  if (v.page === "service") return renderServiceDetail(p, v.serviceId);
+  if (v.page === "displays") return renderDisplaysPage(p);
+  if (v.page === "layouts") return renderLayoutsPage(p);
+  if (v.page === "gpio") return renderGpioPage(p);
+  if (v.page === "preview") return renderPreviewPage(p);
+  if (v.page === "publish") return renderPublishPage(p);
+  if (v.page === "dest") return renderDestPage(p, v.destCode, v.destView);
+  return renderServicesList(p);
+}
 
+/* ================= Services list (clickable → service detail) ================= */
+function renderServicesList(p) {
   const svcCount = (p.services || []).length;
-  const destCount = flat.length;
-
-  // ---- HELEN-style program header with sub-tabs ----
-  let h = `<div class=prog-header>`;
-  h += `<div class=col><h2 style="margin:0">${esc(p.name)}</h2><div class=meta>width ${esc(p.px_width)} px · published v${esc(p.published_version || 0)} · ${svcCount} service(s) · ${destCount} destination(s)</div></div>`;
-  h += `<div style="align-self:end" class=row><button id=pd-close class=tool>Close program</button></div>`;
-  h += `</div>`;
-
-  h += `<div class=tabs id=pd-tabs>`;
-  h += `<button class="tab on" data-pdtab=destinations>Destinations</button>`;
-  h += `<button class=tab data-pdtab=displays>Displays</button>`;
-  h += `<button class=tab data-pdtab=templates>Layouts</button>`;
-  h += `<button class=tab data-pdtab=services>Services</button>`;
-  h += `<button class=tab data-pdtab=gpio>GPIO inputs</button>`;
-  h += `<button class=tab data-pdtab=preview>Preview</button>`;
-  h += `<button class=tab data-pdtab=publish>Publish &amp; Upload</button>`;
-  h += `</div>`;
-
-  // ---- Destinations tab ----
-  // Service number first, then its destinations; each destination owns its
-  // board pages (each page has its own via/dest) plus a driver message
-  // (the label the driver sees on the controller screen).
-  const pageList = (d) => (d.pages && d.pages.length ? d.pages :
-    [{ via: d.via || "", dest: d.dest || "" }]);
-  const pageSummary = (d) => pageList(d).map((pg, i) =>
-    `P${i + 1} ${esc(pg.dest || "—")}${pg.via ? " via " + esc(pg.via) : ""}`).join(" · ");
-  h += `<section id=pdtab-destinations>`;
-  h += `<div class=group><div class=grouptitle>1 · Service number</div>`;
-  h += `<div class=row><div class=col><label for=dest-service>Service</label><select id=dest-service>` +
-    `<option value="">All services (${destCount} destination(s))</option>` +
-    svcSorted(p.services).map((s) => `<option value="${s.id}">${esc(s.number)}${s.name ? " - " + esc(s.name) : ""} (${(s.destinations || []).length})</option>`).join("") +
-    `</select></div><div class=col><label for=dest-filter>Filter</label><input id=dest-filter placeholder="code or driver message"></div></div>`;
-  h += `<p class=hint>Pick a service to see its destinations. Each destination is one code the driver enters: it has a driver message for the controller screen and one or more board pages, each with its own via / dest.</p></div>`;
-  for (const s of svcSorted(p.services)) {
-    const dests = destSorted(s.destinations);
-    h += `<div class=group data-svc-group="${s.id}"><div class=grouptitle>Service ${esc(s.number)}${s.name ? " - " + esc(s.name) : ""} (${dests.length})</div>`;
-    if (!dests.length) {
-      h += `<p class=hint>No destinations yet - add one below.</p>`;
-    } else {
-      h += `<div class=dest-list><table><thead><tr><th>Code</th><th>Driver message</th><th>Board pages</th><th>Stops</th><th>Actions</th></tr></thead><tbody>`;
-      for (const d of dests) {
-        h += `<tr data-code="${esc(d.code)}" data-sid="${s.id}" data-name="${esc(((d.name || "") + " " + (d.via || "") + " " + (d.dest || "")).toLowerCase())}">` +
-          `<td class=kbd>${esc(d.code)}</td><td>${esc(d.name || "—")}</td><td class=hint>${pageSummary(d)}</td>` +
-          `<td>${(d.stops || []).length}</td>` +
-          `<td class=row>` +
-          `<button class=primary data-layout="${d.id}">Display</button>` +
-          `<button data-pages="${d.id}">Pages</button>` +
-          `<button data-stops="${d.id}">Stops</button>` +
-          `<button data-edit="${d.id}">Edit</button>` +
-          `<button data-dup="${d.id}">Duplicate</button>` +
-          `<button data-move="${d.id}">Move</button>` +
-          `<button class=danger data-del="${d.id}">Delete</button></td></tr>`;
-      }
-      h += `</tbody></table></div>`;
+  const destCount = (p.services || []).reduce((n, s) => n + ((s.destinations || []).length), 0);
+  let h = progCrumb([["Programs", "programs|"], [p.name, null]]);
+  h += `<div class=prog-header><div class=col><h2 style="margin:0">${esc(p.name)}</h2><div class=meta>width ${esc(p.px_width)} px · published v${esc(p.published_version || 0)} · ${svcCount} service(s) · ${destCount} destination(s)</div></div>`;
+  h += `<div style="align-self:end" class=row><button id=pd-close class=tool>Close program</button></div></div>`;
+  h += `<div class=group><div class=grouptitle>Services (${svcCount}) — click a service to see its destinations</div>`;
+  if (!svcCount) h += `<p class=hint>No services yet. Add one below, or import from bustimes.org.</p>`;
+  else {
+    h += `<div class=svc-grid>`;
+    for (const s of svcSorted(p.services)) {
+      const n = (s.destinations || []).length;
+      h += `<button class=svc-card data-svc-open="${s.id}"><div class=num>${esc(s.number)}</div><div class=nm>${esc(s.name || "—")}</div><div class=ct>${n} destination(s) — open →</div></button>`;
     }
     h += `</div>`;
   }
-
-  h += `<div class=group><div class=grouptitle>New destination</div>`;
-  h += `<div class=row>
-    <div style="flex:0 0 180px"><label for=nd-service>2 · Service</label><select id=nd-service>` +
-    svcSorted(p.services).map((s) => `<option value="${s.id}">${esc(s.number)}${s.name ? " - " + esc(s.name) : ""}</option>`).join("") +
-    `<option value="__new__">New service…</option></select></div>
-    <div style="flex:0 0 140px"><label for=nd-code>3 · Code (1–8 digits)</label><input id=nd-code maxlength=8 inputmode=numeric></div>
-    <div style="align-self:end"><button id=nd-suggest type=button>Suggest</button></div></div>`;
-  h += `<div class=row id=nd-newsvc style="display:none">
-    <div style="flex:0 0 120px"><label for=nd-newsvc-num>New service number <span class=req>(required)</span></label><input id=nd-newsvc-num></div>
-    <div class=col><label for=nd-newsvc-name>Service description</label><input id=nd-newsvc-name></div></div>`;
-  h += `<div class=row>
-    <div class=col><label for=nd-name>4 · Driver message <span class=req>(required)</span></label><input id=nd-name></div></div>
-    <p class=hint style="margin:0">Shown on the controller screen so the driver knows what they picked. The board itself shows the pages below.</p>`;
-  h += `<div id=nd-pages></div>`;
-  h += `<div class=row><div style="align-self:end"><button id=nd-addpage type=button>Add another board page</button></div>
-    <div style="align-self:end"><button id=nd-add class=primary>Add destination</button></div></div>
-  <div class=err id=nd-err></div></div>`;
-
+  h += `<div class=row style="margin-top:12px"><div style="flex:0 0 140px"><label for=ns-num>Service number <span class=req>(required)</span></label><input id=ns-num placeholder="e.g. 100"></div>`;
+  h += `<div class=col><label for=ns-name>Service description</label><input id=ns-name placeholder="e.g. Lichfield - Burton"></div>`;
+  h += `<div style="align-self:end"><button id=ns-add class=primary>Add service</button></div></div></div>`;
   h += `<div class=group><div class=grouptitle>Import from bustimes.org</div>
     <p class=hint>Live lookup at bustimes.org. Typical destinations come from the description split on " - ". Stops come from the service timetable; stop audio is generated with Piper when a voice is picked.</p>
-    <div class=row>
-    <div style="flex:0 0 120px"><label for=bt-operator>Operator code</label><input id=bt-operator value="BULI"></div>
+    <div class=row><div style="flex:0 0 120px"><label for=bt-operator>Operator code</label><input id=bt-operator value="BULI"></div>
     <div class=col><label for=bt-search>Search (number or place)</label><input id=bt-search></div>
     <div style="align-self:end"><button id=bt-find>Search bustimes.org</button></div></div>
     <div class=err id=bt-err></div><div id=bt-results></div><div id=bt-detail></div></div>`;
-  h += `</section>`;
+  h += `<div id=pd-edit></div>`;
+  $("pd-body").innerHTML = h;
+  wireCrumbs($("pd-body"));
+  $("pd-close").onclick = () => navigate("programs");
+  $("pd-body").querySelectorAll("[data-svc-open]").forEach((b) => b.onclick = () => goService(p.id, b.dataset.svcOpen));
+  $("ns-add").onclick = async () => {
+    try {
+      await api(`/api/programs/${p.id}/services`, { method: "POST", body: { number: $("ns-num").value, name: $("ns-name").value } });
+      openProgram(p.id);
+    } catch (e) { err(String(e.message || e)); }
+  };
+  wireBustimesImport(p);
+}
 
-  // ---- Displays tab ----
-  h += `<section id=pdtab-displays style="display:none">`;
-  h += `<div class=group><div class=grouptitle>Displays (${(p.displays || []).length})</div>`;
-  h += `<p class=hint>Define the boards this program drives, e.g. front 240×40, side 160×40, rear 80×40. Layouts are saved per display.</p>`;
-  if ((p.displays || []).length) {
-    h += `<div class="tablewrap" id=pd-displays-list><table class=dataTable>
-      <thead><tr><th style="min-width:160px">Name</th><th style="width:110px">Width (px)</th><th style="width:110px">Height (px)</th><th></th></tr></thead><tbody>`;
-    h += (p.displays || []).map((d) =>
-      `<tr data-disp-id="${esc(d.id)}">
-        <td><input data-disp-name value="${esc(d.name)}"></td>
-        <td><input data-disp-w type=number value="${esc(d.width_px)}"></td>
-        <td><input data-disp-h type=number value="${esc(d.height_px)}"></td>
-        <td class=row><button data-disp-save=1 class=primary>Save</button><button data-disp-del=1 class=danger>Delete</button></td>
-      </tr>`).join("");
-    h += `</tbody></table></div>`;
-  } else {
-    h += `<p class=hint>No displays yet.</p><div id=pd-displays-list></div>`;
-  }
-  h += `<div class=group style="margin-top:14px"><div class=grouptitle>Add display</div><div class=row>
-    <div style="flex:1"><label for=pd-disp-name>Display name <span class=req>(required)</span></label><input id=pd-disp-name placeholder="e.g. side"></div>
-    <div style="flex:0 0 110px"><label for=pd-disp-w>Width</label><input id=pd-disp-w type=number value=160></div>
-    <div style="flex:0 0 110px"><label for=pd-disp-h>Height</label><input id=pd-disp-h type=number value=40></div>
-    <div style="align-self:end"><button id=pd-disp-add class=primary>Add display</button></div>
-  </div><div class=err id=pd-disp-err></div></div>`;
-  h += `</section>`;
-
-  // ---- Layouts (templates) tab ----
-  h += `<section id=pdtab-templates style="display:none">`;
-  h += `<div class=group><div class=grouptitle>Layout presets</div>`;
-  h += `<p class=hint>Save default layouts for each display. New destinations start from the default layout for that display. You can also apply a preset while editing a destination layout.</p>`;
-  h += `<div id=pd-templates-list>`;
-  for (const d of (p.displays || [])) {
-    const tmpls = (p.templates || []).filter((t) => t.display_id === d.id);
-    h += `<div class=group><div class=grouptitle>${esc(d.name)} · ${esc(d.width_px)}×${esc(d.height_px)}</div>`;
-    if (tmpls.length) {
-      h += `<div class="tablewrap"><table class=dataTable><thead><tr><th>Name</th><th style="width:90px">Default</th><th></th></tr></thead><tbody>`;
-      for (const t of tmpls) {
-        h += `<tr data-tmpl-id="${esc(t.id)}">
-          <td><input data-tmpl-name value="${esc(t.name)}"></td>
-          <td style="text-align:center"><input data-tmpl-default type=checkbox${t.is_default ? " checked" : ""}></td>
-          <td class=row><button data-tmpl-save=1 class=primary>Save</button><button data-tmpl-apply=1>Apply to current destination</button><button data-tmpl-del=1 class=danger>Delete</button></td>
-        </tr>`;
-      }
-      h += `</tbody></table></div>`;
-    } else {
-      h += `<p class=hint>No presets for this display yet.</p>`;
-    }
-    h += `<div class=row style="margin-top:10px">
-      <div style="flex:1"><label>New preset name</label><input data-tmpl-new-name data-tmpl-disp="${esc(d.id)}" placeholder="e.g. route/dest/via"></div>
-      <div style="align-self:end"><button data-tmpl-add=1 data-tmpl-disp="${esc(d.id)}" class=primary>Add preset</button></div>
-    </div>`;
-    h += `</div>`;
-  }
-  h += `</div><div class=err id=pd-tmpl-err></div></div></section>`;
-
-  // ---- Services tab ----
-  h += `<section id=pdtab-services style="display:none">`;
-  h += `<div class=group><div class=grouptitle>Add service</div><div class=row>
-    <div style="flex:0 0 140px"><label for=ns-num>Service number <span class=req>(required)</span></label><input id=ns-num placeholder="e.g. 100"></div>
-    <div class=col><label for=ns-name>Service description</label><input id=ns-name placeholder="e.g. Lichfield - Burton"></div>
-    <div style="align-self:end"><button id=ns-add class=primary>Add service</button></div></div></div>`;
-  h += `<div class=group><div class=grouptitle>Services (${svcCount})</div>`;
-  if (svcCount) {
-    h += `<div class="tablewrap" id=pd-services><table class=dataTable>
-      <thead><tr>
-        <th style="width:110px">Number</th>
-        <th>Name</th>
-        <th style="width:70px">Dests</th>
-        <th style="min-width:180px">Next-stop audio</th>
-        <th style="min-width:180px">Approaching audio</th>
-        <th style="min-width:180px">Terminus suffix</th>
-        <th style="width:150px">Terminus plays on</th>
-        <th></th>
-      </tr></thead><tbody>`;
-    for (const s of svcSorted(p.services)) {
-      const destCount = (s.destinations || []).length;
-      h += `<tr data-svc-row="${s.id}">
-        <td><input data-svc-num="${s.id}" value="${esc(s.number)}"></td>
-        <td><input data-svc-name="${s.id}" value="${esc(s.name || "")}"></td>
-        <td style="text-align:center">${destCount}</td>
-        <td><select data-svc-audio="next_stop_audio" data-svc="${s.id}">${audioOptions(s.next_stop_audio, { emptyLabel: "Default" })}</select></td>
-        <td><select data-svc-audio="approaching_audio" data-svc="${s.id}">${audioOptions(s.approaching_audio, { emptyLabel: "Default" })}</select></td>
-        <td><select data-svc-audio="last_stop_audio" data-svc="${s.id}">${audioOptions(s.last_stop_audio, { emptyLabel: "Default" })}</select></td>
-        <td><select data-svc-mode="${s.id}">
-          <option value="both"${(s.terminus_clip_mode || "both") === "both" ? " selected" : ""}>Next + approaching</option>
-          <option value="next"${s.terminus_clip_mode === "next" ? " selected" : ""}>Next stop only</option>
-          <option value="approaching"${s.terminus_clip_mode === "approaching" ? " selected" : ""}>Approaching only</option>
-        </select></td>
-        <td class=row><button data-svc-save="${s.id}" class=primary title="Save changes">Save</button><button data-svc-del="${s.id}" class=danger title="Delete service">Delete</button><div class=err data-svc-err="${s.id}" style="min-width:120px"></div></td>
-      </tr>`;
+/* ================= Service detail: dests within that service ================= */
+function renderServiceDetail(p, sid) {
+  const s = (p.services || []).find((x) => x.id === sid) || svcSorted(p.services)[0];
+  if (!s) { S.progView.page = "services"; return renderServicesList(p); }
+  S.progView.serviceId = s.id;
+  renderProgSidebar();
+  const dests = destSorted(s.destinations);
+  const pageSummary = (d) => ((d.pages && d.pages.length ? d.pages : [{ via: d.via || "", dest: d.dest || "" }]))
+    .map((pg, i) => `P${i + 1} ${esc(pg.dest || "—")}${pg.via ? " via " + esc(pg.via) : ""}`).join(" · ");
+  let h = progCrumb([["Programs", "programs|"], [p.name, "prog|services"], [`Service ${s.number}`, null]]);
+  h += `<div class=prog-header><div class=col><h2 style="margin:0">Service ${esc(s.number)}${s.name ? " — " + esc(s.name) : ""}</h2><div class=meta>${dests.length} destination(s) · width ${esc(p.px_width)} px · v${esc(p.published_version || 0)}</div></div>`;
+  h += `<div style="align-self:end" class=row><button id=pd-close class=tool>Close program</button></div></div>`;
+  // service settings inline (was the Services tab)
+  h += `<div class=group><div class=grouptitle>Service settings</div><div class=row>
+    <div style="flex:0 0 120px"><label>Service number</label><input data-svc-num="${s.id}" value="${esc(s.number)}"></div>
+    <div class=col><label>Service description</label><input data-svc-name="${s.id}" value="${esc(s.name || "")}"></div></div>
+    <div class=row>
+    <div class=col><label>Next-stop audio</label><select data-svc-audio="next_stop_audio" data-svc="${s.id}">${audioOptions(s.next_stop_audio, { emptyLabel: "Default" })}</select></div>
+    <div class=col><label>Approaching audio</label><select data-svc-audio="approaching_audio" data-svc="${s.id}">${audioOptions(s.approaching_audio, { emptyLabel: "Default" })}</select></div>
+    <div class=col><label>Terminus suffix</label><select data-svc-audio="last_stop_audio" data-svc="${s.id}">${audioOptions(s.last_stop_audio, { emptyLabel: "Default" })}</select></div>
+    <div style="flex:0 0 150px"><label>Terminus plays on</label><select data-svc-mode="${s.id}">
+      <option value="both"${(s.terminus_clip_mode || "both") === "both" ? " selected" : ""}>Next + approaching</option>
+      <option value="next"${s.terminus_clip_mode === "next" ? " selected" : ""}>Next stop only</option>
+      <option value="approaching"${s.terminus_clip_mode === "approaching" ? " selected" : ""}>Approaching only</option>
+    </select></div></div>
+    <div class=row><button data-svc-save="${s.id}" class=primary>Save service</button>
+    <button data-svc-del="${s.id}" class=danger>Delete service</button><div class=err data-svc-err="${s.id}"></div></div></div>`;
+  h += `<div class=group><div class=grouptitle>Destinations in Service ${esc(s.number)} (${dests.length})</div>`;
+  h += `<div class=row><div class=col><label for=dest-filter>Filter</label><input id=dest-filter placeholder="code or driver message"></div></div>`;
+  if (!dests.length) h += `<p class=hint>No destinations yet — add one below.</p>`;
+  else {
+    h += `<div class=dest-list><table><thead><tr><th>Code</th><th>Driver message</th><th>Board pages</th><th>Stops</th><th>Actions</th></tr></thead><tbody>`;
+    for (const d of dests) {
+      h += `<tr data-code="${esc(d.code)}" data-sid="${s.id}" data-name="${esc(((d.name || "") + " " + (d.via || "") + " " + (d.dest || "")).toLowerCase())}">` +
+        `<td class=kbd>${esc(d.code)}</td><td>${esc(d.name || "—")}</td><td class=hint>${pageSummary(d)}</td>` +
+        `<td>${(d.stops || []).length}</td>` +
+        `<td class=row><button class=primary data-layout="${d.id}">Display</button>` +
+        `<button data-pages="${d.id}">Pages</button><button data-stops="${d.id}">Stops</button>` +
+        `<button data-edit="${d.id}">Edit</button><button data-dup="${d.id}">Duplicate</button>` +
+        `<button data-move="${d.id}">Move</button><button class=danger data-del="${d.id}">Delete</button></td></tr>`;
     }
     h += `</tbody></table></div>`;
-  } else {
-    h += `<p class=hint>No services yet. Add one above, or import from bustimes.org.</p>`;
   }
-  h += `</div></section>`;
-
-  // ---- GPIO inputs tab (per-program pin rules: door, reverse, toggles) ----
-  h += `<section id=pdtab-gpio style="display:none">`;
-  h += `<div class=group><div class=grouptitle>GPIO input rules (${(p.gpio_rules || []).length})</div>`;
-  h += `<p class=hint>Wire a bus signal to a board + audio effect in <b>this program</b>. Examples: door pin <b>while active</b> → overlay “DOORS OPEN” on all boards, plus <b>on release</b> → play the “mind the doors” clip; reverse-gear pin <b>while active</b> → overlay “REVERSING” until you change gear; toggle switch <b>while active</b> → show a board while it is on. Momentary buttons use press / long / double, and <b>toggle</b> flips a board on with one press and back off with the next. Overlay boards auto-restore; override text stays like a driver message until the stop changes.</p>`;
-  h += `<div id=gpio-rules-list></div>`;
-  h += `<div class=group style="margin-top:14px"><div class=grouptitle>Add rule</div><div class=row>
-    <div style="flex:1;min-width:140px"><label for=gr-label>Label</label><input id=gr-label placeholder="e.g. Door"></div>
-    <div style="flex:0 0 170px"><label for=gr-pin>Pin (BCM)</label><select id=gr-pin></select></div>
-    <div style="flex:0 0 190px"><label for=gr-trigger>Trigger</label><select id=gr-trigger>
-      <option value="press">Press (momentary)</option>
-      <option value="long">Long press (hold)</option>
-      <option value="double">Double press</option>
-      <option value="on_active">On active (rising edge)</option>
-      <option value="while_active" selected>While active (latched)</option>
-      <option value="on_release">On release (falling edge)</option>
-      <option value="toggle">Toggle (press on / press off)</option>
-    </select></div></div>
-    <div class=row>
-    <div style="flex:0 0 220px"><label for=gr-effect>Board effect</label><select id=gr-effect>
-      <option value="overlay">Overlay board (auto-restores)</option>
-      <option value="override">Driver override (stays)</option>
-    </select></div>
-    <div style="flex:0 0 150px"><label for=gr-target>Boards</label><select id=gr-target></select></div>
-    <div style="flex:1;min-width:160px"><label for=gr-board>Board to show</label><select id=gr-board></select></div>
-    <div style="flex:1;min-width:160px" id=gr-text-wrap><label for=gr-text>Board text</label><input id=gr-text placeholder="e.g. DOORS OPEN"></div>
-    </div><div class=row>
-    <div class=col><label for=gr-audio>Audio clip (optional)</label><select id=gr-audio></select></div>
-    <div style="flex:0 0 120px"><label for=gr-dur>Show (s, 0 = stays)</label><input id=gr-dur type=number min=0 value=0></div>
-    <div style="flex:0 0 110px"><label for=gr-pull>Pull</label><select id=gr-pull><option value="up">up</option><option value="down">down</option><option value="none">none</option></select></div>
-    <div style="flex:0 0 130px"><label for=gr-al>Active level</label><select id=gr-al><option value="1">active low</option><option value="0">active high</option></select></div>
-    <div style="align-self:end"><button id=gr-add class=primary>Add rule</button></div>
-    </div><div class=err id=gr-err></div></div>`;
-  h += `<dialog id=gpio-dialog><form method=dialog>
-    <h3 style="margin-top:0">Edit GPIO rule</h3>
-    <div class=row>
-    <div style="flex:1;min-width:140px"><label for=ge-label>Label</label><input id=ge-label></div>
-    <div style="flex:0 0 170px"><label for=ge-pin>Pin (BCM)</label><select id=ge-pin></select></div>
-    <div style="flex:0 0 190px"><label for=ge-trigger>Trigger</label><select id=ge-trigger>
-      <option value="press">Press (momentary)</option>
-      <option value="long">Long press (hold)</option>
-      <option value="double">Double press</option>
-      <option value="on_active">On active (rising edge)</option>
-      <option value="while_active">While active (latched)</option>
-      <option value="on_release">On release (falling edge)</option>
-      <option value="toggle">Toggle (press on / press off)</option>
-    </select></div></div>
-    <div class=row>
-    <div style="flex:0 0 220px"><label for=ge-effect>Board effect</label><select id=ge-effect>
-      <option value="overlay">Overlay board (auto-restores)</option>
-      <option value="override">Driver override (stays)</option>
-    </select></div>
-    <div style="flex:0 0 150px"><label for=ge-target>Boards</label><select id=ge-target></select></div>
-    <div style="flex:1;min-width:160px"><label for=ge-board>Board to show</label><select id=ge-board></select></div>
-    <div style="flex:1;min-width:160px" id=ge-text-wrap><label for=ge-text>Board text</label><input id=ge-text></div>
-    </div>
-    <p class=hint style="margin:4px 0">Leave the board on “Custom text” with empty text for an audio-only rule - e.g. a welcome-aboard clip on door close with no board change.</p>
-    <div class=row>
-    <div class=col><label for=ge-audio>Audio clip (optional)</label><select id=ge-audio></select></div>
-    <div style="flex:0 0 120px"><label for=ge-dur>Show (s, 0 = stays)</label><input id=ge-dur type=number min=0 value=0></div>
-    <div style="flex:0 0 110px"><label for=ge-pull>Pull</label><select id=ge-pull><option value="up">up</option><option value="down">down</option><option value="none">none</option></select></div>
-    <div style="flex:0 0 130px"><label for=ge-al>Active level</label><select id=ge-al><option value="1">active low</option><option value="0">active high</option></select></div>
-    </div>
-    <div class=err id=ge-err></div>
-    <div class=row style="justify-content:flex-end"><button id=ge-close>Cancel</button><button id=ge-save class=primary value=default>Save</button></div>
-    </form></dialog>`;
-  h += `</section>`;
-
-  // ---- Preview tab ----
-  h += `<section id=pdtab-preview style="display:none">`;
-  h += `<div class=group><div class=grouptitle>Journey preview - screens + announcements</div>`;
-  h += `<div class=row><div class=col><label for=pv-dest>Destination</label><select id=pv-dest>` +
-    flat.map(({ s, d }) => `<option value="${d.id}">${esc(d.code)} · ${esc(s.number)} · ${esc(dispName(d, s))}</option>`).join("") +
-    `</select></div><div style="flex:0 0 200px"><label for=pv-pos>Stop</label><div class=row><button id=pv-first class=icn title="First stop"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg></button><button id=pv-prev class=icn title="Previous stop"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z"/></svg></button><button id=pv-next class=icn title="Next stop"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/></svg></button></div></div></div>`;
-  h += `<div id=pv-meta class=hint></div><div id=pv-screens class=row style="align-items:flex-start"></div>`;
-  h += `<div class=row><div class=col><label>Next-stop announcement</label><div id=pv-next-list class=row></div><div class=row><button id=pv-play-next class=primary>Play next-stop</button></div></div>`;
-  h += `<div class=col><label>Approaching announcement</label><div id=pv-appr-list class=row></div><div class=row><button id=pv-play-appr class=primary>Play approaching</button></div></div></div>`;
-  h += `<div class=err id=pv-err></div></div>`;
-  h += `</section>`;
-
-  // ---- Publish & Upload tab ----
-  h += `<section id=pdtab-publish style="display:none">`;
-  h += `<div class=group><div class=grouptitle>Publish new version</div>`;
-  h += `<p class=hint>Edits are drafts until published. Publishing validates the program, builds an immutable numbered version, and prepares it for upload to controllers.</p>`;
-  h += `<div class=row><div class=col><label for=pd-notes>Publish notes</label><input id=pd-notes></div>
-    <div style="align-self:end"><button id=pd-publish class=primary>Publish new version</button></div></div>`;
-  h += `<div id=pd-versions class=hint><b>Versions:</b> ` + (p.versions || []).map((v) => `v${v.version}`).join(", ") + `</div></div>`;
-
-  h += `<div class=group><div class=grouptitle>Upload to controllers</div>`;
-  h += `<div id=pd-ctls>` +
-    S.controllers.map((c) => {
-      const act = (c.programs || []).find((x) => x.active_version != null);
-      const run = act ? ` · running ${esc(act.name || act.program_id)} v${act.active_version}` : "";
-      const ghost = !c.last_seen_at ? ` <span class=err>never checked in - probably a duplicate row, delete it in the Controllers tab</span>` : "";
-      return `<div class=row data-ctlrow="${c.id}" style="align-items:center"><label style="font-weight:normal;flex:1"><input type=checkbox value="${c.id}"> ${esc(c.name)} <span class="badge ${c.online ? "ok" : "err"}">${c.online ? "online" : "offline"}</span>${run}${ghost}</label>` +
-        `<span class=hint data-upstat="${c.id}" style="margin-right:8px"></span>` +
-        `<button data-up-latest="${c.id}" class=primary title="Publish (if changed) and upload the latest version to ${esc(c.name)}">Send latest</button></div>`;
-    }).join("") || `<p class=hint>No controllers paired yet. Pair one in the Controllers tab.</p>` +
-    `</div>`;
-  h += `<div class=row>
-    <div style="flex:0 0 120px"><label for=pd-ver>Exact version</label><input id=pd-ver type=number value="${esc(p.published_version || 0)}"></div>
-    <div style="align-self:end"><button id=pd-upload>Queue exact version to ticked</button></div></div></div>`;
-  h += `</section>`;
-
-  // ---- Edit destination dialog ----
-  h += `<dialog id=dest-dialog><form method=dialog>
-    <h3 style="margin-top:0">Edit destination</h3>
+  h += `</div>`;
+  // new destination scoped to this service
+  h += `<div class=group><div class=grouptitle>New destination in Service ${esc(s.number)}</div>`;
+  h += `<div class=row><div style="flex:0 0 140px"><label for=nd-code>Code (1–8 digits)</label><input id=nd-code maxlength=8 inputmode=numeric></div>
+    <div style="align-self:end"><button id=nd-suggest type=button>Suggest</button></div></div>`;
+  h += `<div class=row><div class=col><label for=nd-name>Driver message <span class=req>(required)</span></label><input id=nd-name></div></div>
+    <p class=hint style="margin:0">Shown on the controller screen so the driver knows what they picked. The board itself shows the pages below.</p>`;
+  h += `<div id=nd-pages></div>`;
+  h += `<div class=row><div style="align-self:end"><button id=nd-addpage type=button>Add another board page</button></div>
+    <div style="align-self:end"><button id=nd-add class=primary>Add destination</button></div></div><div class=err id=nd-err></div></div>`;
+  h += `<dialog id=dest-dialog><form method=dialog><h3 style="margin-top:0">Edit destination</h3>
     <div class=row><div style="flex:0 0 140px"><label for=ed-code>Code (1–8 digits) <span class=req>(required)</span></label><input id=ed-code maxlength=8 inputmode=numeric></div>
     <div class=col><label for=ed-service>Service</label><select id=ed-service></select></div></div>
     <div><label for=ed-name>Driver message <span class=req>(required)</span></label><input id=ed-name></div>
-    <p class=hint style="margin:4px 0">The driver message shows on the controller screen. The boards show page 1 below - use the Pages button for extra board pages.</p>
+    <p class=hint style="margin:4px 0">The driver message shows on the controller screen. The boards show page 1 below — use the Pages button for extra board pages.</p>
     <div class=row><div class=col><label for=ed-via>Page 1 via</label><input id=ed-via></div>
     <div class=col><label for=ed-dest>Page 1 dest board</label><input id=ed-dest></div></div>
     <div class=err id=ed-err></div>
-    <div class=row style="justify-content:flex-end"><button id=ed-close>Cancel</button><button id=ed-save class=primary value=default>Save</button></div>
-    </form></dialog>`;
-
-  // ---- Duplicate destination dialog (service + code, copies stops/pages/layouts) ----
-  h += `<dialog id=dup-dialog><form method=dialog>
-    <h3 style="margin-top:0">Duplicate destination</h3>
+    <div class=row style="justify-content:flex-end"><button id=ed-close>Cancel</button><button id=ed-save class=primary value=default>Save</button></div></form></dialog>`;
+  h += `<dialog id=dup-dialog><form method=dialog><h3 style="margin-top:0">Duplicate destination</h3>
     <p class=hint id=dup-src style="margin:4px 0"></p>
     <div class=row><div style="flex:0 0 140px"><label for=dup-code>New code (1–8 digits) <span class=req>(required)</span></label><input id=dup-code maxlength=8 inputmode=numeric></div>
     <div class=col><label for=dup-service>Service</label><select id=dup-service></select></div></div>
     <div class=err id=dup-err></div>
-    <div class=row style="justify-content:flex-end"><button id=dup-close>Cancel</button><button id=dup-save class=primary value=default>Duplicate</button></div>
-    </form></dialog>`;
-
-  // ---- Move board dialog (destination → another service or program, keeps stops/pages/layouts) ----
-  h += `<dialog id=mv-dialog><form method=dialog>
-    <h3 style="margin-top:0">Move board to another service or program</h3>
+    <div class=row style="justify-content:flex-end"><button id=dup-close>Cancel</button><button id=dup-save class=primary value=default>Duplicate</button></div></form></dialog>`;
+  h += `<dialog id=mv-dialog><form method=dialog><h3 style="margin-top:0">Move board to another service or program</h3>
     <p class=hint id=mv-src style="margin:4px 0"></p>
     <div class=row><div class=col><label for=mv-program>Target program <span class=req>(required)</span></label><select id=mv-program></select></div>
     <div class=col><label for=mv-service>Target service</label><select id=mv-service></select></div></div>
@@ -982,156 +972,31 @@ function renderProgram() {
     <div style="align-self:end"><button id=mv-suggest type=button>Suggest</button></div></div>
     <p class=hint style="margin:4px 0">Stops and board pages move with it. Layouts follow displays matched by name (rescaled); layouts for missing displays are skipped.</p>
     <div class=err id=mv-err></div>
-    <div class=row style="justify-content:flex-end"><button id=mv-close>Cancel</button><button id=mv-save class=primary value=default>Move board</button></div>
-    </form></dialog>`;
-
+    <div class=row style="justify-content:flex-end"><button id=mv-close>Cancel</button><button id=mv-save class=primary value=default>Move board</button></div></form></dialog>`;
   h += `<div id=pd-edit></div>`;
   $("pd-body").innerHTML = h;
-
-  // ---- sub-tab wiring ----
-  document.querySelectorAll("#pd-tabs .tab").forEach((t) => t.addEventListener("click", () => {
-    document.querySelectorAll("#pd-tabs .tab").forEach((x) => x.classList.remove("on"));
-    t.classList.add("on");
-    ["destinations", "displays", "templates", "services", "gpio", "preview", "publish"].forEach((n) => { $("pdtab-" + n).style.display = (n === t.dataset.pdtab) ? "" : "none"; });
-    if (t.dataset.pdtab === "preview") loadPreview();
-  }));
-
-  // ---- displays ----
-  $("pd-disp-add").onclick = async () => {
-    $("pd-disp-err").textContent = "";
-    try {
-      const name = $("pd-disp-name").value.trim();
-      if (!name) throw new Error("Display name is required.");
-      await api(`/api/programs/${p.id}/displays`, { method: "POST", body: {
-        name, width_px: parseInt($("pd-disp-w").value || "160", 10), height_px: parseInt($("pd-disp-h").value || "40", 10) } });
-      $("pd-disp-name").value = ""; $("pd-disp-w").value = 160; $("pd-disp-h").value = 40;
-      openProgram(p.id);
-    } catch (e) { $("pd-disp-err").textContent = String(e.message || e); }
-  };
-  $("pd-displays-list").addEventListener("click", async (e) => {
-    const b = e.target.closest("button"); if (!b) return;
-    const row = b.closest("[data-disp-id]");
-    const did = row && row.dataset.dispId;
-    $("pd-disp-err").textContent = "";
-    try {
-      if (b.dataset.dispSave) {
-        await api(`/api/programs/${p.id}/displays/${did}`, { method: "PUT", body: {
-          name: row.querySelector("[data-disp-name]").value,
-          width_px: parseInt(row.querySelector("[data-disp-w]").value || "240", 10),
-          height_px: parseInt(row.querySelector("[data-disp-h]").value || "40", 10) } });
-        openProgram(p.id);
-      }
-      if (b.dataset.dispDel) {
-        if (!confirm("Delete this display? All layouts for it will be lost.")) return;
-        await api(`/api/programs/${p.id}/displays/${did}`, { method: "DELETE" });
-        openProgram(p.id);
-      }
-    } catch (e) { $("pd-disp-err").textContent = String(e.message || e); }
-  });
-
-  // ---- templates (layout presets) ----
-  $("pd-templates-list").addEventListener("click", async (e) => {
-    const b = e.target.closest("button"); if (!b) return;
-    const errBox = $("pd-tmpl-err"); errBox.textContent = "";
-    try {
-      if (b.dataset.tmplAdd) {
-        const did = b.dataset.tmplDisp;
-        const name = (b.closest(".row") || b.parentElement).querySelector("[data-tmpl-new-name]").value.trim();
-        if (!name) throw new Error("Preset name is required.");
-        const d = (p.displays || []).find((x) => x.id === did);
-        await api(`/api/programs/${p.id}/templates`, { method: "POST", body: {
-          display_id: did, name, width_px: d && d.width_px, height_px: d && d.height_px } });
-        openProgram(p.id);
-      }
-      if (b.dataset.tmplSave) {
-        const row = b.closest("[data-tmpl-id]");
-        await api(`/api/programs/${p.id}/templates/${row.dataset.tmplId}`, { method: "PUT", body: {
-          name: row.querySelector("[data-tmpl-name]").value,
-          is_default: row.querySelector("[data-tmpl-default]").checked } });
-        openProgram(p.id);
-      }
-      if (b.dataset.tmplDel) {
-        const row = b.closest("[data-tmpl-id]");
-        if (!confirm("Delete this preset?")) return;
-        await api(`/api/programs/${p.id}/templates/${row.dataset.tmplId}`, { method: "DELETE" });
-        openProgram(p.id);
-      }
-      if (b.dataset.tmplApply) {
-        const row = b.closest("[data-tmpl-id]");
-        const t = (p.templates || []).find((x) => x.id === row.dataset.tmplId);
-        if (LayoutEditor.isOpen() && t && t.layout) {
-          LayoutEditor.loadLayout(JSON.parse(JSON.stringify(t.layout)), `template: ${t.name}`);
-        } else {
-          errBox.textContent = "Open a destination layout first, then click Apply.";
-        }
-      }
-    } catch (e) { errBox.textContent = String(e.message || e); }
-  });
-
-  // ---- close / publish / upload ----
-  $("pd-close").onclick = () => { S.curProg = null; S.curDest = null; navigate("programs"); };
-  $("pd-publish").onclick = async () => {
-    try {
-      const r = await api(`/api/programs/${p.id}/publish`, { method: "POST", body: { notes: $("pd-notes").value } });
-      err(""); alert(r.unchanged ? "No changes since last version." : `Published v${r.version} (${r.audio_count} clips, ${r.audio_bytes} bytes audio).`);
-      openProgram(p.id); loadPrograms();
-    } catch (e) { err(String(e.message || e)); }
-  };
-  $("pd-upload").onclick = async () => {
-    try {
-      const cids = [...document.querySelectorAll("#pd-ctls input:checked")].map((x) => x.value);
-      const r = await api(`/api/programs/${p.id}/upload`, { method: "POST", body: { controllers: cids, version: parseInt($("pd-ver").value, 10) } });
-      alert("Queued for " + r.queued.length + " controller(s).");
-    } catch (e) { err(String(e.message || e)); }
-  };
-  $("pd-ctls").querySelectorAll("[data-up-latest]").forEach((b) => b.onclick = async () => {
-    try {
-      const r = await api(`/api/programs/${p.id}/publish-upload`, { method: "POST",
-        body: { controllers: [b.dataset.upLatest], notes: $("pd-notes").value } });
-      err("");
-      alert(r.unchanged ? `No changes - v${r.version} re-queued for 1 controller.` : `Published v${r.version}, queued for 1 controller.`);
-      loadPrograms(); refreshUploadStatus();
-    } catch (e) { err(String(e.message || e)); }
-  });
-  if (window._upTimer) clearInterval(window._upTimer);
-  window._upTimer = setInterval(() => { if ($("pd-ctls")) refreshUploadStatus(); }, 5000);
-  refreshUploadStatus();
-
-  // ---- destination filter (service first, then text) ----
-  const applyDestFilter = () => {
-    const sid = $("dest-service").value;
+  wireCrumbs($("pd-body"));
+  $("pd-close").onclick = () => navigate("programs");
+  // filter
+  const applyFilter = () => {
     const q = $("dest-filter").value.trim().toLowerCase();
-    document.querySelectorAll("[data-svc-group]").forEach((g) => {
-      const matchSvc = !sid || g.dataset.svcGroup === sid;
-      let visible = 0;
-      g.querySelectorAll("tr[data-code]").forEach((tr) => {
-        const ok = matchSvc && (!q || (tr.dataset.code + " " + tr.dataset.name).includes(q));
-        tr.style.display = ok ? "" : "none";
-        if (ok) visible++;
-      });
-      g.style.display = matchSvc && (visible > 0 || !q) ? "" : "none";
+    document.querySelectorAll(`#pd-body tr[data-code]`).forEach((tr) => {
+      const ok = !q || (tr.dataset.code + " " + tr.dataset.name).includes(q);
+      tr.style.display = ok ? "" : "none";
     });
   };
-  $("dest-service").addEventListener("change", applyDestFilter);
-  $("dest-filter").addEventListener("input", applyDestFilter);
-
-  // ---- new destination (service → code → driver message → board pages) ----
-  const svcSel = $("nd-service");
-  const syncNewSvc = () => { $("nd-newsvc").style.display = svcSel.value === "__new__" ? "" : "none"; };
-  svcSel.addEventListener("change", syncNewSvc); syncNewSvc();
+  $("dest-filter").addEventListener("input", applyFilter);
+  // new destination (service fixed)
   const ndPageRow = (n) =>
-    `<div class=row data-nd-page="${n}">
-      <div style="flex:0 0 90px"><label>Page ${n}</label><div class=hint>${n === 1 ? "first shown" : "cycles after P" + (n - 1)}</div></div>
+    `<div class=row data-nd-page="${n}"><div style="flex:0 0 90px"><label>Page ${n}</label><div class=hint>${n === 1 ? "first shown" : "cycles after P" + (n - 1)}</div></div>
       <div class=col><label for=nd-via-${n}>Via</label><input id=nd-via-${n}></div>
       <div class=col><label for=nd-dest-${n}>Dest board</label><input id=nd-dest-${n}></div>
-      ${n > 1 ? `<div style="align-self:end"><button data-nd-delpage type=button class=danger>Remove</button></div>` : ""}
-    </div>`;
+      ${n > 1 ? `<div style="align-self:end"><button data-nd-delpage type=button class=danger>Remove</button></div>` : ""}</div>`;
   const ndReadVals = () => [...document.querySelectorAll("[data-nd-page]")].map((row) => ({
-    via: row.querySelector("input[id^=nd-via-]").value,
-    dest: row.querySelector("input[id^=nd-dest-]").value }));
+    via: row.querySelector("input[id^=nd-via-]").value, dest: row.querySelector("input[id^=nd-dest-]").value }));
   const ndRenderVals = (vals) => {
     if (!vals.length) vals = [{ via: "", dest: "" }];
-    $("nd-pages").innerHTML = `<label>5 · Board pages <span class=hint>each page gets its own via / dest; the boards cycle through them</span></label>` +
+    $("nd-pages").innerHTML = `<label>Board pages <span class=hint>each page gets its own via / dest; the boards cycle through them</span></label>` +
       vals.map((_, i) => ndPageRow(i + 1)).join("");
     [...document.querySelectorAll("[data-nd-page]")].forEach((row, i) => {
       row.querySelector("input[id^=nd-via-]").value = vals[i].via;
@@ -1146,8 +1011,7 @@ function renderProgram() {
   ndRenderVals([{ via: "", dest: "" }]);
   $("nd-addpage").onclick = () => ndRenderVals([...ndReadVals(), { via: "", dest: "" }]);
   const checkNewCode = async () => {
-    const code = $("nd-code").value.trim();
-    const box = $("nd-err");
+    const code = $("nd-code").value.trim(); const box = $("nd-err");
     if (!code) { box.textContent = ""; return null; }
     if (!/^[0-9]{1,8}$/.test(code)) { box.textContent = "Code must be 1–8 digits 0-9."; return null; }
     try {
@@ -1165,41 +1029,45 @@ function renderProgram() {
   };
   $("nd-add").onclick = async () => {
     try {
-      let sid = svcSel.value;
-      if (sid === "__new__") {
-        const num = $("nd-newsvc-num").value.trim(), nm = $("nd-newsvc-name").value.trim();
-        if (!num) throw new Error("Enter the new service number first.");
-        sid = (await api(`/api/programs/${p.id}/services`, { method: "POST", body: { number: num, name: nm } })).service_id;
-      }
-      if (!sid) throw new Error("Create a service first (Services tab).");
       const extra = [];
       document.querySelectorAll("[data-nd-page]").forEach((row) => {
         const m = parseInt(row.dataset.ndPage, 10);
-        if (m > 1) extra.push({ via: row.querySelector("input[id^=nd-via-]").value.trim(),
-                               dest: row.querySelector("input[id^=nd-dest-]").value.trim() });
+        if (m > 1) extra.push({ via: row.querySelector("input[id^=nd-via-]").value.trim(), dest: row.querySelector("input[id^=nd-dest-]").value.trim() });
       });
-      await api(`/api/services/${sid}/destinations`, { method: "POST",
+      await api(`/api/services/${s.id}/destinations`, { method: "POST",
         body: { code: $("nd-code").value.trim(), name: $("nd-name").value.trim() || $("nd-code").value.trim(),
                 via: ($("nd-via-1") || {}).value ? $("nd-via-1").value.trim() : "",
-                dest: ($("nd-dest-1") || {}).value ? $("nd-dest-1").value.trim() : "",
-                pages: extra } });
+                dest: ($("nd-dest-1") || {}).value ? $("nd-dest-1").value.trim() : "", pages: extra } });
       openProgram(p.id);
     } catch (e) { $("nd-err").textContent = String(e.message || e); }
   };
-  $("ns-add").onclick = async () => {
+  wireDestRowActions(p);
+  wireServiceSaveDelete(p);
+  if (S.progView.flashCode) { const c = S.progView.flashCode; S.progView.flashCode = null; setTimeout(() => flashDestRow(c), 50); }
+}
+
+function wireServiceSaveDelete(p) {
+  $("pd-body").querySelectorAll("[data-svc-save]").forEach((b) => b.onclick = async () => {
+    const sid = b.dataset.svcSave;
+    const get = (k) => document.querySelector(`[data-svc-audio="${k}"][data-svc="${sid}"]`).value || null;
     try {
-      await api(`/api/programs/${p.id}/services`, { method: "POST", body: { number: $("ns-num").value, name: $("ns-name").value } });
-      openProgram(p.id); loadPrograms();
-    } catch (e) { err(String(e.message || e)); }
-  };
+      await api(`/api/services/${sid}`, { method: "PUT", body: {
+        number: document.querySelector(`[data-svc-num="${sid}"]`).value,
+        name: document.querySelector(`[data-svc-name="${sid}"]`).value,
+        next_stop_audio: get("next_stop_audio"), approaching_audio: get("approaching_audio"),
+        last_stop_audio: get("last_stop_audio"),
+        terminus_clip_mode: document.querySelector(`[data-svc-mode="${sid}"]`).value } });
+      err(""); openProgram(p.id);
+    } catch (e) { document.querySelector(`[data-svc-err="${sid}"]`).textContent = String(e.message || e); }
+  });
+  $("pd-body").querySelectorAll("[data-svc-del]").forEach((b) => b.onclick = async () => {
+    if (!confirm("Delete this service and ALL its destinations, stops and layouts?")) return;
+    try { await api(`/api/services/${b.dataset.svcDel}`, { method: "DELETE" }); S.progView = { page: "services" }; openProgram(p.id); }
+    catch (e) { err(String(e.message || e)); }
+  });
+}
 
-  // ---- GPIO input rules ----
-  wireGpioTab(p);
-
-  // ---- bustimes.org import ----
-  wireBustimesImport(p);
-
-  // ---- row actions ----
+function wireDestRowActions(p) {
   const dlg = $("dest-dialog");
   const openEdit = (did) => {
     const found = findDest(did); if (!found) return;
@@ -1210,8 +1078,8 @@ function renderProgram() {
     $("ed-err").textContent = ""; dlg.dataset.did = did;
     (dlg.showModal ? dlg.showModal() : null);
   };
-  $("ed-close").onclick = () => { if (dlg) dlg.close(); };
-  $("ed-save").onclick = async (e) => {
+  if ($("ed-close")) $("ed-close").onclick = () => { if (dlg) dlg.close(); };
+  if ($("ed-save")) $("ed-save").onclick = async (e) => {
     e.preventDefault();
     const did = dlg.dataset.did;
     try {
@@ -1242,8 +1110,8 @@ function renderProgram() {
     dupDlg.dataset.did = did;
     (dupDlg.showModal ? dupDlg.showModal() : null);
   };
-  $("dup-close").onclick = () => { if (dupDlg) dupDlg.close(); };
-  $("dup-save").onclick = async (e) => {
+  if ($("dup-close")) $("dup-close").onclick = () => { if (dupDlg) dupDlg.close(); };
+  if ($("dup-save")) $("dup-save").onclick = async (e) => {
     e.preventDefault();
     const did = dupDlg.dataset.did;
     try {
@@ -1253,7 +1121,24 @@ function renderProgram() {
     } catch (ex) { $("dup-err").textContent = String(ex.message || ex); }
   };
   $("pd-body").querySelectorAll("[data-dup]").forEach((b) => b.onclick = () => { LayoutEditor.stop(); openDup(b.dataset.dup); });
+  wireMoveDialog(p);
+  $("pd-body").querySelectorAll("[data-stops]").forEach((b) => b.onclick = () => {
+    const f = findDest(b.dataset.stops); if (!f || !S.curProg) return;
+    goDest(S.curProg.id, f.d.code, "stops");
+  });
+  $("pd-body").querySelectorAll("[data-pages]").forEach((b) => b.onclick = () => {
+    const f = findDest(b.dataset.pages); if (!f || !S.curProg) return;
+    goDest(S.curProg.id, f.d.code, "pages");
+  });
+  $("pd-body").querySelectorAll("[data-layout]").forEach((b) => b.onclick = () => {
+    const f = findDest(b.dataset.layout); if (!f || !S.curProg) return;
+    goDest(S.curProg.id, f.d.code, "display");
+  });
+}
+
+function wireMoveDialog(p) {
   const mvDlg = $("mv-dialog");
+  if (!mvDlg) return;
   const mvCache = {};
   const mvSvcOptions = (services, selectedId) =>
     `<option value="">Same number as now (create if missing)</option>` +
@@ -1284,7 +1169,6 @@ function renderProgram() {
     const tpid = $("mv-program").value;
     const code = $("mv-code").value.trim();
     if (!tpid) return;
-    // Same program + unchanged code is always fine (the board keeps its code).
     if (tpid === p.id && code && code === (mvDlg.dataset.code || "")) { $("mv-err").textContent = ""; return; }
     try {
       const chk = await api(`/api/programs/${tpid}/destinations/check-code?code=${encodeURIComponent(code || "00000000")}`);
@@ -1330,46 +1214,184 @@ function renderProgram() {
       if (tpid === p.id && (!tsvc || tsvc === mvDlg.dataset.srcSid))
         throw new Error("Pick a different service in this program.");
       const r = await api(`/api/destinations/${did}/move`, { method: "POST", body: {
-        target_program_id: tpid, target_service_id: tsvc,
-        code: $("mv-code").value.trim() } });
+        target_program_id: tpid, target_service_id: tsvc, code: $("mv-code").value.trim() } });
       mvDlg.close(); err("");
       if (r && r.skipped_layouts) alert(`Moved as code ${r.code}. ${r.skipped_layouts} layout(s) skipped - the target program has no matching display name.`);
       await loadPrograms(); openProgram(p.id);
     } catch (ex) { $("mv-err").textContent = String(ex.message || ex); }
   };
   $("pd-body").querySelectorAll("[data-move]").forEach((b) => b.onclick = () => { LayoutEditor.stop(); openMove(b.dataset.move); });
-  $("pd-body").querySelectorAll("[data-stops]").forEach((b) => b.onclick = () => {
-    const f = findDest(b.dataset.stops); if (!f || !S.curProg) return;
-    goDest(S.curProg.id, f.d.code, "stops");
-  });
-  $("pd-body").querySelectorAll("[data-pages]").forEach((b) => b.onclick = () => {
-    const f = findDest(b.dataset.pages); if (!f || !S.curProg) return;
-    goDest(S.curProg.id, f.d.code, "pages");
-  });
-  $("pd-body").querySelectorAll("[data-layout]").forEach((b) => b.onclick = () => {
-    const f = findDest(b.dataset.layout); if (!f || !S.curProg) return;
-    goDest(S.curProg.id, f.d.code, "display");
-  });
-  $("pd-body").querySelectorAll("[data-svc-save]").forEach((b) => b.onclick = async () => {
-    const sid = b.dataset.svcSave;
-    const get = (k) => document.querySelector(`[data-svc-audio="${k}"][data-svc="${sid}"]`).value || null;
-    try {
-      await api(`/api/services/${sid}`, { method: "PUT", body: {
-        number: document.querySelector(`[data-svc-num="${sid}"]`).value,
-        name: document.querySelector(`[data-svc-name="${sid}"]`).value,
-        next_stop_audio: get("next_stop_audio"), approaching_audio: get("approaching_audio"),
-        last_stop_audio: get("last_stop_audio"),
-        terminus_clip_mode: document.querySelector(`[data-svc-mode="${sid}"]`).value } });
-      err(""); openProgram(p.id);
-    } catch (e) { document.querySelector(`[data-svc-err="${sid}"]`).textContent = String(e.message || e); }
-  });
-  $("pd-body").querySelectorAll("[data-svc-del]").forEach((b) => b.onclick = async () => {
-    if (!confirm("Delete this service and ALL its destinations, stops and layouts?")) return;
-    try { await api(`/api/services/${b.dataset.svcDel}`, { method: "DELETE" }); openProgram(p.id); }
-    catch (e) { err(String(e.message || e)); }
-  });
+}
 
-  // ---- preview wiring ----
+/* ================= Displays page (was tab) ================= */
+function renderDisplaysPage(p) {
+  let h = progCrumb([["Programs", "programs|"], [p.name, "prog|services"], ["Displays", null]]);
+  h += `<div class=prog-header><div class=col><h2 style="margin:0">Displays (${(p.displays || []).length})</h2><div class=meta>${esc(p.name)} · define the boards this program drives, e.g. front 240×40, side 160×40, rear 80×40. Layouts are saved per display.</div></div>`;
+  h += `<div style="align-self:end" class=row><button id=pd-close class=tool>Close program</button></div></div>`;
+  h += `<div class=group><div class=grouptitle>Displays (${(p.displays || []).length})</div>`;
+  if ((p.displays || []).length) {
+    h += `<div class="tablewrap" id=pd-displays-list><table class=dataTable><thead><tr><th style="min-width:160px">Name</th><th style="width:110px">Width (px)</th><th style="width:110px">Height (px)</th><th></th></tr></thead><tbody>`;
+    h += (p.displays || []).map((d) =>
+      `<tr data-disp-id="${esc(d.id)}"><td><input data-disp-name value="${esc(d.name)}"></td><td><input data-disp-w type=number value="${esc(d.width_px)}"></td><td><input data-disp-h type=number value="${esc(d.height_px)}"></td><td class=row><button data-disp-save=1 class=primary>Save</button><button data-disp-del=1 class=danger>Delete</button></td></tr>`).join("");
+    h += `</tbody></table></div>`;
+  } else h += `<p class=hint>No displays yet.</p><div id=pd-displays-list></div>`;
+  h += `<div class=group style="margin-top:14px"><div class=grouptitle>Add display</div><div class=row>
+    <div style="flex:1"><label for=pd-disp-name>Display name <span class=req>(required)</span></label><input id=pd-disp-name placeholder="e.g. side"></div>
+    <div style="flex:0 0 110px"><label for=pd-disp-w>Width</label><input id=pd-disp-w type=number value=160></div>
+    <div style="flex:0 0 110px"><label for=pd-disp-h>Height</label><input id=pd-disp-h type=number value=40></div>
+    <div style="align-self:end"><button id=pd-disp-add class=primary>Add display</button></div></div><div class=err id=pd-disp-err></div></div>`;
+  h += `<div id=pd-edit></div>`;
+  $("pd-body").innerHTML = h;
+  wireCrumbs($("pd-body"));
+  $("pd-close").onclick = () => navigate("programs");
+  $("pd-disp-add").onclick = async () => {
+    $("pd-disp-err").textContent = "";
+    try {
+      const name = $("pd-disp-name").value.trim();
+      if (!name) throw new Error("Display name is required.");
+      await api(`/api/programs/${p.id}/displays`, { method: "POST", body: {
+        name, width_px: parseInt($("pd-disp-w").value || "160", 10), height_px: parseInt($("pd-disp-h").value || "40", 10) } });
+      openProgram(p.id);
+    } catch (e) { $("pd-disp-err").textContent = String(e.message || e); }
+  };
+  $("pd-displays-list").addEventListener("click", async (e) => {
+    const b = e.target.closest("button"); if (!b) return;
+    const row = b.closest("[data-disp-id]");
+    const did = row && row.dataset.dispId;
+    $("pd-disp-err").textContent = "";
+    try {
+      if (b.dataset.dispSave) {
+        await api(`/api/programs/${p.id}/displays/${did}`, { method: "PUT", body: {
+          name: row.querySelector("[data-disp-name]").value,
+          width_px: parseInt(row.querySelector("[data-disp-w]").value || "240", 10),
+          height_px: parseInt(row.querySelector("[data-disp-h]").value || "40", 10) } });
+        openProgram(p.id);
+      }
+      if (b.dataset.dispDel) {
+        if (!confirm("Delete this display? All layouts for it will be lost.")) return;
+        await api(`/api/programs/${p.id}/displays/${did}`, { method: "DELETE" });
+        openProgram(p.id);
+      }
+    } catch (e) { $("pd-disp-err").textContent = String(e.message || e); }
+  });
+}
+
+/* ================= Layouts page (was templates tab) ================= */
+function renderLayoutsPage(p) {
+  let h = progCrumb([["Programs", "programs|"], [p.name, "prog|services"], ["Layouts", null]]);
+  h += `<div class=prog-header><div class=col><h2 style="margin:0">Layout presets</h2><div class=meta>${esc(p.name)} · save default layouts for each display. New destinations start from the default layout.</div></div>`;
+  h += `<div style="align-self:end" class=row><button id=pd-close class=tool>Close program</button></div></div>`;
+  h += `<div class=group><div class=grouptitle>Layout presets</div><div id=pd-templates-list>`;
+  for (const d of (p.displays || [])) {
+    const tmpls = (p.templates || []).filter((t) => t.display_id === d.id);
+    h += `<div class=group><div class=grouptitle>${esc(d.name)} · ${esc(d.width_px)}×${esc(d.height_px)}</div>`;
+    if (tmpls.length) {
+      h += `<div class="tablewrap"><table class=dataTable><thead><tr><th>Name</th><th style="width:90px">Default</th><th></th></tr></thead><tbody>`;
+      for (const t of tmpls) {
+        h += `<tr data-tmpl-id="${esc(t.id)}"><td><input data-tmpl-name value="${esc(t.name)}"></td><td style="text-align:center"><input data-tmpl-default type=checkbox${t.is_default ? " checked" : ""}></td><td class=row><button data-tmpl-save=1 class=primary>Save</button><button data-tmpl-del=1 class=danger>Delete</button></td></tr>`;
+      }
+      h += `</tbody></table></div>`;
+    } else h += `<p class=hint>No presets for this display yet.</p>`;
+    h += `<div class=row style="margin-top:10px"><div style="flex:1"><label>New preset name</label><input data-tmpl-new-name data-tmpl-disp="${esc(d.id)}" placeholder="e.g. route/dest/via"></div><div style="align-self:end"><button data-tmpl-add=1 data-tmpl-disp="${esc(d.id)}" class=primary>Add preset</button></div></div></div>`;
+  }
+  h += `</div><div class=err id=pd-tmpl-err></div></div><div id=pd-edit></div>`;
+  $("pd-body").innerHTML = h;
+  wireCrumbs($("pd-body"));
+  $("pd-close").onclick = () => navigate("programs");
+  $("pd-templates-list").addEventListener("click", async (e) => {
+    const b = e.target.closest("button"); if (!b) return;
+    const errBox = $("pd-tmpl-err"); errBox.textContent = "";
+    try {
+      if (b.dataset.tmplAdd) {
+        const did = b.dataset.tmplDisp;
+        const name = b.closest(".row").querySelector("[data-tmpl-new-name]").value.trim();
+        if (!name) throw new Error("Preset name is required.");
+        const d = (p.displays || []).find((x) => x.id === did);
+        await api(`/api/programs/${p.id}/templates`, { method: "POST", body: {
+          display_id: did, name, width_px: d && d.width_px, height_px: d && d.height_px } });
+        openProgram(p.id);
+      }
+      if (b.dataset.tmplSave) {
+        const row = b.closest("[data-tmpl-id]");
+        await api(`/api/programs/${p.id}/templates/${row.dataset.tmplId}`, { method: "PUT", body: {
+          name: row.querySelector("[data-tmpl-name]").value,
+          is_default: row.querySelector("[data-tmpl-default]").checked } });
+        openProgram(p.id);
+      }
+      if (b.dataset.tmplDel) {
+        const row = b.closest("[data-tmpl-id]");
+        if (!confirm("Delete this preset?")) return;
+        await api(`/api/programs/${p.id}/templates/${row.dataset.tmplId}`, { method: "DELETE" });
+        openProgram(p.id);
+      }
+    } catch (ex) { errBox.textContent = String(ex.message || ex); }
+  });
+}
+
+/* ================= GPIO page ================= */
+function renderGpioPage(p) {
+  let h = progCrumb([["Programs", "programs|"], [p.name, "prog|services"], ["GPIO inputs", null]]);
+  h += `<div class=prog-header><div class=col><h2 style="margin:0">GPIO input rules (${(p.gpio_rules || []).length})</h2><div class=meta>${esc(p.name)} · wire a bus signal to a board + audio effect.</div></div>`;
+  h += `<div style="align-self:end" class=row><button id=pd-close class=tool>Close program</button></div></div>`;
+  h += `<div class=group><div class=grouptitle>GPIO input rules (${(p.gpio_rules || []).length})</div>`;
+  h += `<p class=hint>Wire a bus signal to a board + audio effect in <b>this program</b>. Examples: door pin <b>while active</b> → overlay “DOORS OPEN” on all boards, plus <b>on release</b> → play the “mind the doors” clip; reverse-gear pin <b>while active</b> → overlay “REVERSING” until you change gear.</p>`;
+  h += `<div id=gpio-rules-list></div>`;
+  h += `<div class=group style="margin-top:14px"><div class=grouptitle>Add rule</div><div class=row>
+    <div style="flex:1;min-width:140px"><label for=gr-label>Label</label><input id=gr-label placeholder="e.g. Door"></div>
+    <div style="flex:0 0 170px"><label for=gr-pin>Pin (BCM)</label><select id=gr-pin></select></div>
+    <div style="flex:0 0 190px"><label for=gr-trigger>Trigger</label><select id=gr-trigger>
+      <option value="press">Press (momentary)</option><option value="long">Long press (hold)</option><option value="double">Double press</option>
+      <option value="on_active">On active (rising edge)</option><option value="while_active" selected>While active (latched)</option>
+      <option value="on_release">On release (falling edge)</option><option value="toggle">Toggle (press on / press off)</option></select></div></div>
+    <div class=row><div style="flex:0 0 220px"><label for=gr-effect>Board effect</label><select id=gr-effect><option value="overlay">Overlay board (auto-restores)</option><option value="override">Driver override (stays)</option></select></div>
+    <div style="flex:0 0 150px"><label for=gr-target>Boards</label><select id=gr-target></select></div>
+    <div style="flex:1;min-width:160px"><label for=gr-board>Board to show</label><select id=gr-board></select></div>
+    <div style="flex:1;min-width:160px" id=gr-text-wrap><label for=gr-text>Board text</label><input id=gr-text placeholder="e.g. DOORS OPEN"></div></div>
+    <div class=row><div class=col><label for=gr-audio>Audio clip (optional)</label><select id=gr-audio></select></div>
+    <div style="flex:0 0 120px"><label for=gr-dur>Show (s, 0 = stays)</label><input id=gr-dur type=number min=0 value=0></div>
+    <div style="flex:0 0 110px"><label for=gr-pull>Pull</label><select id=gr-pull><option value="up">up</option><option value="down">down</option><option value="none">none</option></select></div>
+    <div style="flex:0 0 130px"><label for=gr-al>Active level</label><select id=gr-al><option value="1">active low</option><option value="0">active high</option></select></div>
+    <div style="align-self:end"><button id=gr-add class=primary>Add rule</button></div></div><div class=err id=gr-err></div></div>`;
+  h += `<dialog id=gpio-dialog><form method=dialog><h3 style="margin-top:0">Edit GPIO rule</h3>
+    <div class=row><div style="flex:1;min-width:140px"><label for=ge-label>Label</label><input id=ge-label></div>
+    <div style="flex:0 0 170px"><label for=ge-pin>Pin (BCM)</label><select id=ge-pin></select></div>
+    <div style="flex:0 0 190px"><label for=ge-trigger>Trigger</label><select id=ge-trigger><option value="press">Press (momentary)</option><option value="long">Long press (hold)</option><option value="double">Double press</option><option value="on_active">On active (rising edge)</option><option value="while_active">While active (latched)</option><option value="on_release">On release (falling edge)</option><option value="toggle">Toggle (press on / press off)</option></select></div></div>
+    <div class=row><div style="flex:0 0 220px"><label for=ge-effect>Board effect</label><select id=ge-effect><option value="overlay">Overlay board (auto-restores)</option><option value="override">Driver override (stays)</option></select></div>
+    <div style="flex:0 0 150px"><label for=ge-target>Boards</label><select id=ge-target></select></div>
+    <div style="flex:1;min-width:160px"><label for=ge-board>Board to show</label><select id=ge-board></select></div>
+    <div style="flex:1;min-width:160px" id=ge-text-wrap><label for=ge-text>Board text</label><input id=ge-text></div></div>
+    <p class=hint style="margin:4px 0">Leave the board on “Custom text” with empty text for an audio-only rule.</p>
+    <div class=row><div class=col><label for=ge-audio>Audio clip (optional)</label><select id=ge-audio></select></div>
+    <div style="flex:0 0 120px"><label for=ge-dur>Show (s, 0 = stays)</label><input id=ge-dur type=number min=0 value=0></div>
+    <div style="flex:0 0 110px"><label for=ge-pull>Pull</label><select id=ge-pull><option value="up">up</option><option value="down">down</option><option value="none">none</option></select></div>
+    <div style="flex:0 0 130px"><label for=ge-al>Active level</label><select id=ge-al><option value="1">active low</option><option value="0">active high</option></select></div></div>
+    <div class=err id=ge-err></div><div class=row style="justify-content:flex-end"><button id=ge-close>Cancel</button><button id=ge-save class=primary value=default>Save</button></div></form></dialog>`;
+  h += `<div id=pd-edit></div>`;
+  $("pd-body").innerHTML = h;
+  wireCrumbs($("pd-body"));
+  $("pd-close").onclick = () => navigate("programs");
+  wireGpioTab(p);
+}
+
+/* ================= Preview page ================= */
+function renderPreviewPage(p) {
+  const flat = [];
+  for (const s of svcSorted(p.services)) for (const d of destSorted(s.destinations)) flat.push({ s, d });
+  const dispName = (d, s) => [d.num || s.number, d.via, d.dest].filter(Boolean).join(" · ") || d.name;
+  let h = progCrumb([["Programs", "programs|"], [p.name, "prog|services"], ["Preview", null]]);
+  h += `<div class=prog-header><div class=col><h2 style="margin:0">Journey preview</h2><div class=meta>${esc(p.name)} · screens + announcements</div></div>`;
+  h += `<div style="align-self:end" class=row><button id=pd-close class=tool>Close program</button></div></div>`;
+  h += `<div class=group><div class=grouptitle>Journey preview - screens + announcements</div>`;
+  h += `<div class=row><div class=col><label for=pv-dest>Destination</label><select id=pv-dest>` +
+    flat.map(({ s, d }) => `<option value="${d.id}">${esc(d.code)} · ${esc(s.number)} · ${esc(dispName(d, s))}</option>`).join("") +
+    `</select></div><div style="flex:0 0 200px"><label for=pv-pos>Stop</label><div class=row><button id=pv-first class=icn title="First stop">⏮</button><button id=pv-prev class=icn title="Previous stop">◀</button><button id=pv-next class=icn title="Next stop">▶</button></div></div></div>`;
+  h += `<div id=pv-meta class=hint></div><div id=pv-screens class=row style="align-items:flex-start"></div>`;
+  h += `<div class=row><div class=col><label>Next-stop announcement</label><div id=pv-next-list class=row></div><div class=row><button id=pv-play-next class=primary>Play next-stop</button></div></div>`;
+  h += `<div class=col><label>Approaching announcement</label><div id=pv-appr-list class=row></div><div class=row><button id=pv-play-appr class=primary>Play approaching</button></div></div></div>`;
+  h += `<div class=err id=pv-err></div></div><div id=pd-edit></div>`;
+  $("pd-body").innerHTML = h;
+  wireCrumbs($("pd-body"));
+  $("pd-close").onclick = () => navigate("programs");
   Preview.stop();
   const pvErr = (m) => { $("pv-err").textContent = m || ""; };
   async function loadPreview() {
@@ -1394,14 +1416,8 @@ function renderProgram() {
       $("pv-appr-list").innerHTML = seqHtml(s.approaching || []);
       $("pv-next-list").querySelectorAll("[data-pv-clip]").forEach((b) => b.onclick = () => playClip(b.dataset.pvClip));
       $("pv-appr-list").querySelectorAll("[data-pv-clip]").forEach((b) => b.onclick = () => playClip(b.dataset.pvClip));
-      $("pv-play-next").onclick = async () => {
-        try { pvErr(""); await playSequence((s.next || []).map((c) => c.sha)); }
-        catch (e) { pvErr(String(e.message || e)); }
-      };
-      $("pv-play-appr").onclick = async () => {
-        try { pvErr(""); await playSequence((s.approaching || []).map((c) => c.sha)); }
-        catch (e) { pvErr(String(e.message || e)); }
-      };
+      $("pv-play-next").onclick = async () => { try { pvErr(""); await playSequence((s.next || []).map((c) => c.sha)); } catch (e) { pvErr(String(e.message || e)); } };
+      $("pv-play-appr").onclick = async () => { try { pvErr(""); await playSequence((s.approaching || []).map((c) => c.sha)); } catch (e) { pvErr(String(e.message || e)); } };
       Preview.start(s);
     } catch (e) { pvErr(String(e.message || e)); }
   }
@@ -1409,28 +1425,96 @@ function renderProgram() {
   $("pv-first").onclick = () => { Preview._pos = 1; loadPreview(); };
   $("pv-prev").onclick = () => { Preview._pos = Math.max(1, (Preview._pos || 1) - 1); loadPreview(); };
   $("pv-next").onclick = () => { Preview._pos = (Preview._pos || 1) + 1; loadPreview(); };
-  // Back where the user was before the reload: same tab, same preview stop,
-  // same pages/stops pane, same layout on the same display + board tab.
-  restoreView();
-  async function restoreView() {
-    const v = S.view || {};
+  const v = S.view || {};
+  try {
+    if (v.pvDid && [...$("pv-dest").options].some((o) => o.value === v.pvDid)) {
+      $("pv-dest").value = v.pvDid; Preview._did = v.pvDid; Preview._pos = v.pvPos || 1;
+    } else { Preview._did = null; Preview._pos = 1; }
+  } catch (e) { /* default */ }
+  loadPreview();
+}
+
+/* ================= Publish page ================= */
+function renderPublishPage(p) {
+  let h = progCrumb([["Programs", "programs|"], [p.name, "prog|services"], ["Publish & Upload", null]]);
+  h += `<div class=prog-header><div class=col><h2 style="margin:0">Publish & Upload</h2><div class=meta>${esc(p.name)} · drafts → versioned builds → buses</div></div>`;
+  h += `<div style="align-self:end" class=row><button id=pd-close class=tool>Close program</button></div></div>`;
+  h += `<div class=group><div class=grouptitle>Publish new version</div>`;
+  h += `<p class=hint>Edits are drafts until published. Publishing validates the program, builds an immutable numbered version, and prepares it for upload to controllers.</p>`;
+  h += `<div class=row><div class=col><label for=pd-notes>Publish notes</label><input id=pd-notes></div>
+    <div style="align-self:end"><button id=pd-publish class=primary>Publish new version</button></div></div>`;
+  h += `<div id=pd-versions class=hint><b>Versions:</b> ` + (p.versions || []).map((vv) => `v${vv.version}`).join(", ") + `</div></div>`;
+  h += `<div class=group><div class=grouptitle>Upload to controllers</div><div id=pd-ctls>` +
+    S.controllers.map((c) => {
+      const act = (c.programs || []).find((x) => x.active_version != null);
+      const run = act ? ` · running ${esc(act.name || act.program_id)} v${act.active_version}` : "";
+      const ghost = !c.last_seen_at ? ` <span class=err>never checked in - probably a duplicate row, delete it in the Controllers tab</span>` : "";
+      return `<div class=row data-ctlrow="${c.id}" style="align-items:center"><label style="font-weight:normal;flex:1"><input type=checkbox value="${c.id}"> ${esc(c.name)} <span class="badge ${c.online ? "ok" : "err"}">${c.online ? "online" : "offline"}</span>${run}${ghost}</label>` +
+        `<span class=hint data-upstat="${c.id}" style="margin-right:8px"></span>` +
+        `<button data-up-latest="${c.id}" class=primary title="Publish (if changed) and upload the latest version to ${esc(c.name)}">Send latest</button></div>`;
+    }).join("") || `<p class=hint>No controllers paired yet. Pair one in the Controllers tab.</p>` + `</div>`;
+  h += `<div class=row><div style="flex:0 0 120px"><label for=pd-ver>Exact version</label><input id=pd-ver type=number value="${esc(p.published_version || 0)}"></div>
+    <div style="align-self:end"><button id=pd-upload>Queue exact version to ticked</button></div></div></div><div id=pd-edit></div>`;
+  $("pd-body").innerHTML = h;
+  wireCrumbs($("pd-body"));
+  $("pd-close").onclick = () => navigate("programs");
+  $("pd-publish").onclick = async () => {
     try {
-      if (v.pvDid && $("pv-dest") && [...$("pv-dest").options].some((o) => o.value === v.pvDid)) {
-        $("pv-dest").value = v.pvDid;
-        Preview._did = v.pvDid; Preview._pos = v.pvPos || 1;
-      } else { Preview._did = null; Preview._pos = 1; }
-      if (v.tab) {
-        const btn = document.querySelector(`#pd-tabs .tab[data-pdtab="${CSS.escape(v.tab)}"]`);
-        if (btn && !btn.classList.contains("on")) btn.click();
-      }
-      if (v.lay && v.lay.did && findDest(v.lay.did)) {
-        await editLayout(v.lay.did, v.lay.dispId, v.lay.tab);
-      } else if (v.edit && findDest(v.edit.did)) {
-        if (v.edit.kind === "pages") editPages(v.edit.did);
-        else if (v.edit.kind === "stops") editStops(v.edit.did);
-      }
-    } catch (e) { /* stay on the default view on any restore hiccup */ }
+      const r = await api(`/api/programs/${p.id}/publish`, { method: "POST", body: { notes: $("pd-notes").value } });
+      err(""); alert(r.unchanged ? "No changes since last version." : `Published v${r.version} (${r.audio_count} clips, ${r.audio_bytes} bytes audio).`);
+      openProgram(p.id); loadPrograms();
+    } catch (e) { err(String(e.message || e)); }
+  };
+  $("pd-upload").onclick = async () => {
+    try {
+      const cids = [...document.querySelectorAll("#pd-ctls input:checked")].map((x) => x.value);
+      const r = await api(`/api/programs/${p.id}/upload`, { method: "POST", body: { controllers: cids, version: parseInt($("pd-ver").value, 10) } });
+      alert("Queued for " + r.queued.length + " controller(s).");
+    } catch (e) { err(String(e.message || e)); }
+  };
+  $("pd-ctls").querySelectorAll("[data-up-latest]").forEach((b) => b.onclick = async () => {
+    try {
+      const r = await api(`/api/programs/${p.id}/publish-upload`, { method: "POST", body: { controllers: [b.dataset.upLatest], notes: $("pd-notes").value } });
+      err("");
+      alert(r.unchanged ? `No changes - v${r.version} re-queued for 1 controller.` : `Published v${r.version}, queued for 1 controller.`);
+      loadPrograms(); refreshUploadStatus();
+    } catch (e) { err(String(e.message || e)); }
+  });
+  if (window._upTimer) clearInterval(window._upTimer);
+  window._upTimer = setInterval(() => { if ($("pd-ctls")) refreshUploadStatus(); }, 5000);
+  refreshUploadStatus();
+}
+
+/* ================= Destination page: display / stops / pages as own pages ================= */
+function renderDestPage(p, code, view) {
+  const found = code ? findDestByCode(code) : null;
+  if (!found) {
+    S.progView = { page: "services" };
+    return renderServicesList(p);
   }
+  const { s, d } = found;
+  S.curDest = d;
+  S.progView.serviceId = s.id;
+  S.progView.destCode = d.code;
+  S.progView.destView = view || "display";
+  renderProgSidebar();
+  const v = S.progView.destView;
+  const tabBtn = (id, label) => `<button data-dtab="${id}" class="${v === id ? "primary" : ""}">${label}</button>`;
+  let h = progCrumb([["Programs", "programs|"], [p.name, "prog|services"], [`Service ${s.number}`, "service|" + s.id], [`${d.code} ${d.name || ""}`, null]]);
+  h += `<div class=prog-header><div class=col><h2 style="margin:0"><span class=kbd>${esc(d.code)}</span> ${esc(d.name || "")}</h2><div class=meta>Service ${esc(s.number)}${s.name ? " — " + esc(s.name) : ""} · ${(d.stops || []).length} stop(s) · ${esc(p.name)}</div></div>`;
+  h += `<div style="align-self:end" class=row><button id=back-svc class=tool>← Service ${esc(s.number)}</button><button id=pd-close class=tool>Close program</button></div></div>`;
+  h += `<div class=row style="margin:4px 0 8px">${tabBtn("display", "Display")} ${tabBtn("stops", "Stops")} ${tabBtn("pages", "Pages")}</div>`;
+  h += `<div id=pd-edit></div>`;
+  $("pd-body").innerHTML = h;
+  wireCrumbs($("pd-body"));
+  $("pd-close").onclick = () => navigate("programs");
+  $("back-svc").onclick = () => backToService();
+  $("pd-body").querySelectorAll("[data-dtab]").forEach((b) => b.onclick = () => goDest(p.id, d.code, b.dataset.dtab));
+  LayoutEditor.stop();
+  if (v === "display") editLayout(d.id, null, null, () => backToService());
+  else if (v === "stops") editStops(d.id);
+  else if (v === "pages") editPages(d.id);
+  else editLayout(d.id, null, null, () => backToService());
 }
 function upStatusText(c, pid) {
   const row = ((c.programs || []).find((x) => x.program_id === pid)) || null;

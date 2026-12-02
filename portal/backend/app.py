@@ -2703,20 +2703,27 @@ if os.path.isdir(FRONT):
                 return FileResponse(os.path.join(FRONT, "index.html"))
 
     # Deep links into program/destination views (reloadable/bookmarkable):
-    # /static/<pid>/[/dests[/<code>[/display|stops|pages]]]. {pid:uuid} only
-    # matches program ids, so real static files are never shadowed; exact
-    # section routes above still win. The frontend resolves ids/codes after
-    # login and falls back gracefully.
+    # /static/<pid>/[services[/<sid>]|displays|layouts|gpio|preview|publish|
+    #   dests[/<code>[/display|stops|pages]]]. {pid:uuid} only matches program
+    # ids, so real static files are never shadowed; exact section routes above
+    # still win. The frontend resolves ids/codes after login and falls back
+    # gracefully. The {rest:path} catch-all covers all current + future
+    # program sub-pages for uuid pids in one rule.
     for _pat in (
         "/static/{pid:uuid}",
-        "/static/{pid:uuid}/dests",
-        "/static/{pid:uuid}/dests/{code}",
-        "/static/{pid:uuid}/dests/{code}/{view}",
+        "/static/{pid:uuid}/{rest:path}",
         # Same shapes with a plain id, so short/custom ids keep working.
         # Safe: 3+ segments can never collide with a real static file.
         "/static/{pid}/dests",
         "/static/{pid}/dests/{code}",
         "/static/{pid}/dests/{code}/{view}",
+        "/static/{pid}/services",
+        "/static/{pid}/services/{sid}",
+        "/static/{pid}/displays",
+        "/static/{pid}/layouts",
+        "/static/{pid}/gpio",
+        "/static/{pid}/preview",
+        "/static/{pid}/publish",
     ):
         for _suffix in ("", "/"):
             @app.get(_pat + _suffix, include_in_schema=False)
