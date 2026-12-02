@@ -198,3 +198,23 @@ def test_rotation_restarts_at_page_one_on_select(tmp_path):
     c.select_code("10000002", source="test")
     assert c.state()["rotation_started_at"] > first
     assert c.display_snapshot()["rotation_epoch"] == c.state()["rotation_started_at"]
+
+
+def test_departure_expiry_restarts_rotation_at_page_one(tmp_path):
+    """Boards freeze on page 1 for the whole countdown while the rotation
+    clock keeps running: on expiry the rotation restarts at page 1 instead
+    of resuming mid-cycle with a fraction-second page."""
+    import time
+    c, pid = _core(tmp_path)
+    c.select_program(pid, source="test")
+    c.select_code("10000001", source="test")
+    c.set_departure_time("23:59", source="test")
+    assert c.display_snapshot()["departure"]["active"]
+    anchored = c.state()["rotation_started_at"]
+    # force the expiry path with a far-future read clock
+    snap = c.display_snapshot()
+    exp = snap["departure"]["expires_at"]
+    status = c.departure_status(now=exp + 5.0)
+    assert not status["active"]
+    assert c.state()["rotation_started_at"] >= exp + 5.0 - 1
+    assert c.state()["rotation_started_at"] != anchored

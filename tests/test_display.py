@@ -70,3 +70,33 @@ def test_frame_to_mono_is_binary_amber():
     mono = frame_to_mono(frame)
     assert mono.size == (240, 40)
     assert set(mono.convert("RGB").getdata()) <= {(255, 176, 0), (0, 0, 0)}
+
+
+def test_countdown_ticks_evenly_from_frozen_snapshot():
+    """Live countdown: each second lasts exactly 1 s even though the
+    snapshot (refreshed ~2 Hz on the bus) carries one frozen expires_at."""
+    out = _front()
+    t0 = 5000.0
+    snap = _snap(departure={"active": True, "time": "15:10", "expires_at": t0 + 5.0})
+    dwells, prev, t = [], None, t0
+    while t < t0 + 4.95:
+        px = render_output_frame(snap, out, now=t).tobytes()
+        if px == prev:
+            dwells[-1] += 1
+        else:
+            dwells.append(1)
+            prev = px
+        t += 0.1
+    assert len(dwells) == 5, dwells
+    assert all(d == 10 for d in dwells), dwells
+
+
+def test_expired_countdown_falls_back_to_normal_board():
+    """A countdown that expired after the snapshot was taken clears
+    immediately instead of holding a stale final second."""
+    out = _front()
+    plain = render_output_frame(_snap(), out, now=5000.0).tobytes()
+    stale = _snap(departure={"active": True, "time": "15:10", "expires_at": 4990.0,
+                             "text": "Departing in 1s", "secs_remaining": 1,
+                             "mins_remaining": 1})
+    assert render_output_frame(stale, out, now=5000.0).tobytes() == plain

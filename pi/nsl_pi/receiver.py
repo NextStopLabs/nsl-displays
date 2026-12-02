@@ -72,6 +72,25 @@ class Receiver:
                     dep_text = f"Departing in {_n} min" if _n == 1 else f"Departing in {_n} mins"
             except (TypeError, ValueError):
                 dep_text = ""
+        # Live countdown (same as the front driver): recompute from
+        # expires_at against this frame's clock so every second lasts
+        # exactly one second even though snapshots arrive slower than that.
+        _exp = departure.get("expires_at")
+        if departure.get("active") and _exp:
+            try:
+                _exp_f = float(_exp)
+            except (TypeError, ValueError):
+                _exp_f = 0.0
+            if _exp_f > now:
+                try:
+                    from .core import Core as _Core
+                    _live = _Core.departure_text(_exp_f - now)
+                except Exception:
+                    _live = None
+                if _live:
+                    dep_text = _live
+            else:
+                dep_text = ""
         dep_active = bool(departure.get("active")) and bool(dep_text)
         if dep_active:
             # F-key departure time: every board locks on P1, inserts suppressed.

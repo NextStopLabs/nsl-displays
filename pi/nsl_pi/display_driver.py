@@ -103,8 +103,35 @@ def _render_board_frame(out, w, h, fields, pages, destination, service, layouts,
     if layout is None:
         layout = autofit_layout(w, h)
     svc_number = service.get("number", "") if isinstance(service, dict) else ""
+    # Live countdown: the snapshot only refreshes ~2 Hz (STATE_REFRESH_S),
+    # so a precomputed "Departing in Ns" text would dwell 0.5 or 1.0 s per
+    # digit - seconds visibly run fast/slow. Recompute from expires_at
+    # against this frame's own clock so every second lasts exactly one
+    # second. Falls back to the snapshot text (then secs/mins) when the
+    # snapshot carries no usable expiry (e.g. older front Pi).
     dep_text = departure.get("text")
-    if not dep_text and (departure.get("secs_remaining") or departure.get("mins_remaining")):
+    _exp = departure.get("expires_at")
+    _live_handled = False
+    if departure.get("active") and _exp:
+        _live_handled = True
+        try:
+            _exp_f = float(_exp)
+        except (TypeError, ValueError):
+            _exp_f = 0.0
+        if _exp_f > now:
+            try:
+                from .core import Core as _Core
+                _live = _Core.departure_text(_exp_f - now)
+            except Exception:
+                _live = None
+            if _live:
+                dep_text = _live
+        else:
+            # expired since the snapshot was taken: drop the countdown now
+            # (Core self-clears it on its next read) instead of holding a
+            # stale final second on the boards.
+            dep_text = ""
+    if not dep_text and not _live_handled and (departure.get("secs_remaining") or departure.get("mins_remaining")):
         try:
             if departure.get("secs_remaining") is not None and int(departure.get("secs_remaining") or 0) <= 30:
                 _n = int(departure.get("secs_remaining") or 0)

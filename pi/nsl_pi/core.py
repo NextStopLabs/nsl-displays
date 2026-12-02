@@ -649,6 +649,11 @@ class Core:
                 self._con.execute(
                     "UPDATE state SET depart_time=NULL, depart_mins=NULL, depart_expires_at=NULL, updated_at=? WHERE id=1",
                     (_utcnow(),))
+                # Boards froze on page 1 for the whole countdown while the
+                # rotation clock kept running: without this they would resume
+                # mid-cycle and the first page back would show for a fraction
+                # of its time. Restart at page 1 with full timings instead.
+                self._reset_rotation(now)
                 self._con.commit()
             except Exception:
                 pass
