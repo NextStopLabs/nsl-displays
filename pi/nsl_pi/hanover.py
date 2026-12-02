@@ -168,8 +168,8 @@ def draw_text(img, font: dict, text: str, x: int, y: int, colour="#FFB000", spac
 def render_text(font: dict, text: str, colour="#FFB000", spacing: int = 0):
     """Render to a transparent RGBA strip at 1:1 (caller scales to ``scale``).
 
-    For ``scale == 2`` use :func:`smooth_scale2x` (fills the staircase
-    notches on diagonals); other scales use crisp NEAREST.
+    For ``scale == 2`` use :func:`smooth_scale2x` (classic symmetric
+    Scale2x); other scales use crisp NEAREST.
     """
     from PIL import Image
     w, h = max(1, text_width(font, text, spacing)), max(1, int(font["height"]))
@@ -204,21 +204,14 @@ def _strip_mask_and_ink(img):
 
 
 def smooth_scale2x(img):
-    """2x upscale that fills the staircase notches on diagonals (Scale2x).
+    """2x upscale with classic Scale2x (symmetric add AND remove).
 
-    Additive only: every source-on pixel still becomes a full 2x2 block,
-    and source-off pixels only gain ink where two perpendicular neighbours
-    join diagonally. Straight edges stay crisp; diagonals gain one bridging
-    pixel per notch so x2 text looks smooth on the LED boards. Binary
+    Each source pixel becomes a 2x2 block driven by its neighbours
+    B/D/F/H (top/left/right/bottom). At a staircase step the notch gains
+    one bridging subpixel while the protruding corner loses one, so the
+    edge shifts half a pixel and stroke weight stays constant. Binary
     output (no grey) so ``frame_to_mono`` and the panels are unaffected.
-
-    T-junctions (a long horizontal bar meeting a long vertical stem, as in
-    E/F/H) are left sharp: filling those 90-degree inner corners adds a
-    lone pixel that reads as dirt on blocky bitmap fonts. A fill is
-    skipped when *both* edges run straight through the joint (3-in-a-row
-    horizontally through the top/bottom neighbour *and* 3-in-a-row
-    vertically through the left/right neighbour). True diagonal steps
-    only ever extend one side, so they still smooth.
+    Out-of-bounds neighbours read as off.
     """
     from PIL import Image
     w, h = img.size
@@ -233,53 +226,31 @@ def smooth_scale2x(img):
             return on[y][x]
         return False
 
-    def _ink(x, y, fallback):
-        if 0 <= x < w and 0 <= y < h and ink[y][x] is not None:
-            c = ink[y][x]
+    def _val(x, y):
+        """Output pixel value of the source pixel at (x, y)."""
+        if 0 <= x < w and 0 <= y < h and on[y][x]:
+            c = ink[y][x] or (255, 176, 0)
             return (c[0], c[1], c[2], 255) if has_alpha else (c[0], c[1], c[2])
-        return fallback
+        return (0, 0, 0, 0) if has_alpha else (0, 0, 0)
 
     for yy in range(h):
         for xx in range(w):
-            if on[yy][xx]:
-                c = ink[yy][xx]
-                fill = (c[0], c[1], c[2], 255) if has_alpha else (c[0], c[1], c[2])
-                opx[xx * 2, yy * 2] = fill
-                opx[xx * 2 + 1, yy * 2] = fill
-                opx[xx * 2, yy * 2 + 1] = fill
-                opx[xx * 2 + 1, yy * 2 + 1] = fill
-                continue
-            # source-off: fill quadrants that bridge a diagonal joint,
-            # unless both edges run straight (T-junction inner corner).
             b = _on(xx, yy - 1)
             d = _on(xx - 1, yy)
             f = _on(xx + 1, yy)
             hh = _on(xx, yy + 1)
-            e = ink[yy][xx] or (255, 176, 0)
-            e = (e[0], e[1], e[2], 255) if has_alpha else (e[0], e[1], e[2])
-            # top-left bridges D+B, top-right B+F, bottom-left D+H, bottom-right H+F.
-            # h_run/v_run detect a 3-long straight edge through the joint;
-            # when both run straight it is a bar-meets-stem corner: keep sharp.
-            if d and b and not hh and not f:
-                h_run = _on(xx - 1, yy - 1) and _on(xx + 1, yy - 1)
-                v_run = _on(xx - 1, yy - 1) and _on(xx - 1, yy + 1)
-                if not (h_run and v_run):
-                    opx[xx * 2, yy * 2] = _ink(xx - 1 if d else xx, yy if d else yy - 1, e)
-            if b and f and not d and not hh:
-                h_run = _on(xx - 1, yy - 1) and _on(xx + 1, yy - 1)
-                v_run = _on(xx + 1, yy - 1) and _on(xx + 1, yy + 1)
-                if not (h_run and v_run):
-                    opx[xx * 2 + 1, yy * 2] = _ink(xx + 1 if f else xx, yy if f else yy - 1, e)
-            if d and hh and not b and not f:
-                h_run = _on(xx - 1, yy + 1) and _on(xx + 1, yy + 1)
-                v_run = _on(xx - 1, yy - 1) and _on(xx - 1, yy + 1)
-                if not (h_run and v_run):
-                    opx[xx * 2, yy * 2 + 1] = _ink(xx - 1 if d else xx, yy if d else yy + 1, e)
-            if hh and f and not d and not b:
-                h_run = _on(xx - 1, yy + 1) and _on(xx + 1, yy + 1)
-                v_run = _on(xx + 1, yy - 1) and _on(xx + 1, yy + 1)
-                if not (h_run and v_run):
-                    opx[xx * 2 + 1, yy * 2 + 1] = _ink(xx + 1 if f else xx, yy if f else yy + 1, e)
+            # Classic Scale2x: each quadrant takes the diagonal neighbour
+            # when the two edge pixels agree with each other but differ
+            # from the other axis; otherwise it keeps the centre pixel.
+            # E0 takes D, E1 takes F, E2 takes D, E3 takes F.
+            e0 = _val(xx - 1, yy) if (d == b and b != hh and d != f) else _val(xx, yy)
+            e1 = _val(xx + 1, yy) if (b == f and b != hh and d != f) else _val(xx, yy)
+            e2 = _val(xx - 1, yy) if (d == hh and b != hh and d != f) else _val(xx, yy)
+            e3 = _val(xx + 1, yy) if (hh == f and b != hh and d != f) else _val(xx, yy)
+            opx[xx * 2, yy * 2] = e0
+            opx[xx * 2 + 1, yy * 2] = e1
+            opx[xx * 2, yy * 2 + 1] = e2
+            opx[xx * 2 + 1, yy * 2 + 1] = e3
     return out
 
 

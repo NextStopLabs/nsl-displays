@@ -80,8 +80,9 @@ const LayoutEditor = (() => {
     c1.width = w1; c1.height = h1;
     hanDraw(c1.getContext("2d"), han, text, 0, 0, colour, spacing);
     if (sc <= 1) return c1;
-    // x2 uses Scale2x fill (same as the bus renderer): bridges the staircase
-    // notches on diagonals, additive only so straight edges stay crisp.
+    // x2 uses classic Scale2x (same as the bus renderer): each step gains
+    // a bridging subpixel on the notch side and loses one on the
+    // protruding side so stroke weight stays constant.
     if (sc === 2) return scale2xCanvas(c1);
     const c2 = document.createElement("canvas");
     c2.width = w1 * sc; c2.height = h1 * sc;
@@ -123,30 +124,17 @@ const LayoutEditor = (() => {
     };
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
-        if (on(x, y)) continue;
         const b = on(x, y - 1), dd = on(x - 1, y), f = on(x + 1, y), hh = on(x, y + 1);
-        // Like the bus renderer: bridge diagonal notches, but keep
-        // bar-meets-stem T-junctions sharp (both edges run straight).
-        if (dd && b && !hh && !f) {
-          const hRun = on(x - 1, y - 1) && on(x + 1, y - 1);
-          const vRun = on(x - 1, y - 1) && on(x - 1, y + 1);
-          if (!(hRun && vRun)) setPx(x * 2, y * 2, inkAt(dd ? x - 1 : x, dd ? y : y - 1));
-        }
-        if (b && f && !dd && !hh) {
-          const hRun = on(x - 1, y - 1) && on(x + 1, y - 1);
-          const vRun = on(x + 1, y - 1) && on(x + 1, y + 1);
-          if (!(hRun && vRun)) setPx(x * 2 + 1, y * 2, inkAt(f ? x + 1 : x, f ? y : y - 1));
-        }
-        if (dd && hh && !b && !f) {
-          const hRun = on(x - 1, y + 1) && on(x + 1, y + 1);
-          const vRun = on(x - 1, y - 1) && on(x - 1, y + 1);
-          if (!(hRun && vRun)) setPx(x * 2, y * 2 + 1, inkAt(dd ? x - 1 : x, dd ? y : y + 1));
-        }
-        if (hh && f && !dd && !b) {
-          const hRun = on(x - 1, y + 1) && on(x + 1, y + 1);
-          const vRun = on(x + 1, y - 1) && on(x + 1, y + 1);
-          if (!(hRun && vRun)) setPx(x * 2 + 1, y * 2 + 1, inkAt(f ? x + 1 : x, f ? y : y + 1));
-        }
+        // Classic Scale2x (mirrors the bus renderer): each quadrant takes
+        // the diagonal neighbour when the two edge pixels agree but differ
+        // from the other axis, else it keeps the centre pixel. This both
+        // fills notches and trims protruding corners so stroke weight stays
+        // constant; the seed already equals the centre pixel, so only write
+        // on a rule hit (including clearing to transparent on cuts).
+        if (dd === b && b !== hh && dd !== f) setPx(x * 2, y * 2, inkAt(dd ? x - 1 : x, dd ? y : y - 1));
+        if (b === f && b !== hh && dd !== f) setPx(x * 2 + 1, y * 2, inkAt(f ? x + 1 : x, f ? y : y - 1));
+        if (dd === hh && b !== hh && dd !== f) setPx(x * 2, y * 2 + 1, inkAt(dd ? x - 1 : x, dd ? y : y + 1));
+        if (hh === f && b !== hh && dd !== f) setPx(x * 2 + 1, y * 2 + 1, inkAt(f ? x + 1 : x, f ? y : y + 1));
       }
     }
     s2.putImageData(out, 0, 0);
