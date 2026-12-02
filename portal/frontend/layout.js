@@ -80,113 +80,13 @@ const LayoutEditor = (() => {
     c1.width = w1; c1.height = h1;
     hanDraw(c1.getContext("2d"), han, text, 0, 0, colour, spacing);
     if (sc <= 1) return c1;
-    // x2 uses additive-only smoothing (same as the bus renderer): recessed
-    // runs go flush to foot flares, plus one midway pixel per genuine
-    // step. Never removes ink, so square corners stay square.
-    if (sc === 2) return scale2xCanvas(c1);
+    // Direct scale-up with crisp NEAREST (no smoothing): glyphs render
+    // exactly as the font designer drew them.
     const c2 = document.createElement("canvas");
     c2.width = w1 * sc; c2.height = h1 * sc;
     const s2 = c2.getContext("2d");
     s2.imageSmoothingEnabled = false;
     s2.drawImage(c1, 0, 0, w1, h1, 0, 0, w1 * sc, h1 * sc);
-    return c2;
-  }
-  function scale2xCanvas(src) {
-    const w = src.width, h = src.height;
-    const sctx = src.getContext("2d");
-    let data = null;
-    try { data = sctx.getImageData(0, 0, w, h).data; } catch (e) { data = null; }
-    const c2 = document.createElement("canvas");
-    c2.width = w * 2; c2.height = h * 2;
-    const s2 = c2.getContext("2d");
-    if (!data) {
-      s2.imageSmoothingEnabled = false;
-      s2.drawImage(src, 0, 0, w, h, 0, 0, w * 2, h * 2);
-      return c2;
-    }
-    const on = (x, y) => {
-      if (x < 0 || y < 0 || x >= w || y >= h) return false;
-      return data[(y * w + x) * 4 + 3] > 0;
-    };
-    // Seed with crisp NEAREST, then additive-only smoothing (never cuts).
-    s2.imageSmoothingEnabled = false;
-    s2.drawImage(src, 0, 0, w, h, 0, 0, w * 2, h * 2);
-    let out = null;
-    try { out = s2.getImageData(0, 0, w * 2, h * 2); } catch (e) { return c2; }
-    const d = out.data;
-    const inkAt = (x, y) => {
-      const i = (y * w + x) * 4;
-      return [data[i], data[i + 1], data[i + 2], data[i + 3]];
-    };
-    const setPx = (x, y, c) => {
-      const i = (y * w * 2 + x) * 4;
-      d[i] = c[0]; d[i + 1] = c[1]; d[i + 2] = c[2]; d[i + 3] = c[3];
-    };
-    // Bridge pass (mirrors the bus renderer): a straight outer run of 4+
-    // rows recessed 1px from a foot-like flared lip goes flush with the
-    // lip. Diagonals only manage 1-3 row runs, so they are untouched.
-    const L = new Array(h).fill(-1), R = new Array(h).fill(-1), W = new Array(h).fill(0);
-    for (let y = 0; y < h; y++) {
-      let f = -1, l = -1, n = 0;
-      for (let x = 0; x < w; x++) if (on(x, y)) { if (f < 0) f = x; l = x; n++; }
-      if (f >= 0) { L[y] = f; R[y] = l; W[y] = n; }
-    }
-    const extra = new Map(); // "x,y" -> ink colour
-    const runAt = (edge, y0) => {
-      let y1 = y0;
-      while (y1 + 1 < h && edge[y1 + 1] === edge[y0]) y1++;
-      return [y0, y1];
-    };
-    const bridge = (edge, y0, y1, side, lipRow, r0, r1) => {
-      const c = edge[y0], t = side < 0 ? c - 1 : c + 1;
-      if (t < 0 || t >= w || edge[lipRow] !== t) return;
-      let minW = Infinity;
-      for (let y = y0; y <= y1; y++) minW = Math.min(minW, W[y]);
-      if (W[lipRow] > minW + 1) return; // bar-wide lip, not a foot flare
-      for (let y = r0; y <= r1; y++) {
-        if (W[y] <= minW + 1 && !on(t, y))
-          extra.set(t + "," + y, side < 0 ? inkAt(t + 1, y) : inkAt(t - 1, y));
-      }
-    };
-    for (let y = 0; y < h;) {
-      if (L[y] < 0) { y++; continue; }
-      const [y0, y1] = runAt(L, y);
-      if (y1 - y0 + 1 >= 4) {
-        if (y1 + 1 < h && L[y1 + 1] >= 0) bridge(L, y0, y1, -1, y1 + 1, y0 + 1, y1);
-        if (y0 - 1 >= 0 && L[y0 - 1] >= 0) bridge(L, y0, y1, -1, y0 - 1, y0, y1 - 1);
-      }
-      y = y1 + 1;
-    }
-    for (let y = 0; y < h;) {
-      if (R[y] < 0) { y++; continue; }
-      const [y0, y1] = runAt(R, y);
-      if (y1 - y0 + 1 >= 4) {
-        if (y1 + 1 < h && R[y1 + 1] >= 0) bridge(R, y0, y1, 1, y1 + 1, y0 + 1, y1);
-        if (y0 - 1 >= 0 && R[y0 - 1] >= 0) bridge(R, y0, y1, 1, y0 - 1, y0, y1 - 1);
-      }
-      y = y1 + 1;
-    }
-    const onB = (x, y) => on(x, y) || extra.has(x + "," + y);
-    // Paint bridged cells as full 2x2 blocks, then midway step fills.
-    extra.forEach((ink, k) => {
-      const [x, y] = k.split(",").map(Number);
-      setPx(x * 2, y * 2, ink); setPx(x * 2 + 1, y * 2, ink);
-      setPx(x * 2, y * 2 + 1, ink); setPx(x * 2 + 1, y * 2 + 1, ink);
-    });
-    for (let y = 0; y < h; y++) {
-      for (let x = 0; x < w; x++) {
-        if (onB(x, y)) continue;
-        const b = onB(x, y - 1), dd = onB(x - 1, y), f = onB(x + 1, y), hh = onB(x, y + 1);
-        // Additive only, one midway pixel per genuine step. Suppressed
-        // when the same row runs past the notch (bar, counter, straight
-        // edge). Never clears ink, so nothing gets rounded.
-        if (dd && b && !hh && !f && !onB(x + 1, y - 1)) setPx(x * 2, y * 2, inkAt(x - 1, y));
-        if (b && f && !dd && !hh && !onB(x - 1, y - 1)) setPx(x * 2 + 1, y * 2, inkAt(x + 1, y));
-        if (dd && hh && !b && !f && !onB(x + 1, y + 1)) setPx(x * 2, y * 2 + 1, inkAt(x - 1, y));
-        if (hh && f && !dd && !b && !onB(x - 1, y + 1)) setPx(x * 2 + 1, y * 2 + 1, inkAt(x + 1, y));
-      }
-    }
-    s2.putImageData(out, 0, 0);
     return c2;
   }
   function hanDraw(g, f, text, x, y, colour, spacing) {
@@ -209,7 +109,7 @@ const LayoutEditor = (() => {
       if (!hanover._list) hanover._list = await api("/api/fonts").then((r) => r.fonts || []).catch(() => []);
       return hanover._list;
     },
-    get: hanGet, width: hanWidth, draw: hanDraw, scale2x: scale2xCanvas,
+    get: hanGet, width: hanWidth, draw: hanDraw,
     isHan: (id) => typeof id === "string" && id.indexOf("han-") === 0,
   };
   let raf = 0;

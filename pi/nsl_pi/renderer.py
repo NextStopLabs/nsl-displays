@@ -572,10 +572,8 @@ def render_frame(layout: dict, fields: dict, override_text: str = "",
         anchor_y = "t" if valign == "top" else ("m" if valign == "middle" else "b")
         align = el.get("align", "left")
         if han is not None:
-            # 1:1 bitmap blit, integer-scaled. `scale` lets a 19px font fill 40px.
-            # At x2 additive smoothing adds ink only, never removes it: recessed
-            # straight runs go flush to foot flares, plus one midway pixel per
-            # staircase step (no rounding, so LEDs stay binary).
+            # 1:1 bitmap blit, integer-scaled with crisp NEAREST (direct
+            # scale-up, no smoothing). `scale` lets a 19px font fill 40px.
             from .hanover import render_text as _han_render, scale_strip as _han_scale
             try:
                 scale = max(1, min(8, int(el.get("scale", 1) or 1)))

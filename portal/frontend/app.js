@@ -193,7 +193,7 @@ const Preview = (() => {
           c1.width = Math.max(1, tw1); c1.height = han.height;
           H.draw(c1.getContext("2d"), han, text, 0, 0, colour || ink, hsp);
           if (sc <= 1) return c1;
-          if (sc === 2 && H.scale2x) return H.scale2x(c1);
+          // Direct scale-up with crisp NEAREST (no smoothing).
           const c2 = document.createElement("canvas");
           c2.width = c1.width * sc; c2.height = c1.height * sc;
           const s2 = c2.getContext("2d");

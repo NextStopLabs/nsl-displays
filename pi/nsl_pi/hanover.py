@@ -168,9 +168,8 @@ def draw_text(img, font: dict, text: str, x: int, y: int, colour="#FFB000", spac
 def render_text(font: dict, text: str, colour="#FFB000", spacing: int = 0):
     """Render to a transparent RGBA strip at 1:1 (caller scales to ``scale``).
 
-    For ``scale == 2`` use :func:`smooth_scale2x` (additive-only: flush
-    recessed runs to foot flares + midway step interpolation, never
-    rounds); other scales use crisp NEAREST.
+    Strips are always crisp 1:1 bitmaps; all scaling is plain NEAREST so
+    glyphs render exactly as the font designer drew them.
     """
     from PIL import Image
     w, h = max(1, text_width(font, text, spacing)), max(1, int(font["height"]))
@@ -181,170 +180,9 @@ def render_text(font: dict, text: str, colour="#FFB000", spacing: int = 0):
     return rgb
 
 
-def _strip_mask_and_ink(img):
-    """Binary on/off grid + ink colour per pixel for a 1:1 text strip."""
-    w, h = img.size
-    px = img.load()
-    has_alpha = "A" in (img.getbands() or ())
-    on = [[False] * w for _ in range(h)]
-    ink = [[None] * w for _ in range(h)]
-    for yy in range(h):
-        for xx in range(w):
-            p = px[xx, yy]
-            if has_alpha:
-                a = p[3] if len(p) > 3 else 255
-                lit = a > 0
-                if not lit and len(p) >= 3:
-                    lit = (p[0] or p[1] or p[2]) > 0
-            else:
-                lit = (p[0] or p[1] or p[2]) > 0 if isinstance(p, tuple) else p > 0
-            on[yy][xx] = bool(lit)
-            if lit:
-                ink[yy][xx] = p[:3] if isinstance(p, tuple) else (255, 176, 0)
-    return on, ink
-
-
-def _bridge_additions(on, w, h):
-    """Source pixels to switch on so a recessed straight outer run goes
-    flush with a flared lip (e.g. a stem run pinched 1px above its foot).
-
-    Scans the left/right silhouette for a straight run of 4+ rows offset
-    exactly 1px inward from a protruding lip row on one end (the lip must
-    be foot-like: no wider than the run's narrowest row + 1, so bars never
-    count as lips). The missing column is filled for the run, skipping the
-    junction row against the far end and any bar-wide rows. Diagonals and
-    short curves only ever manage 1-3 row runs, so they are untouched.
-    """
-    left = [None] * h
-    right = [None] * h
-    width = [0] * h
-    for yy in range(h):
-        xs = [xx for xx in range(w) if on[yy][xx]]
-        if xs:
-            left[yy], right[yy], width[yy] = xs[0], xs[-1], len(xs)
-    add = set()
-
-    def runs(edge):
-        yy = 0
-        while yy < h:
-            if edge[yy] is None:
-                yy += 1
-                continue
-            y0 = yy
-            while yy + 1 < h and edge[yy + 1] == edge[y0]:
-                yy += 1
-            yield y0, yy
-            yy += 1
-
-    def bridge(edge, y0, y1, side, lip_row, fill_rows):
-        c = edge[y0]
-        tgt = c - 1 if side < 0 else c + 1
-        if tgt < 0 or tgt >= w:
-            return
-        if edge[lip_row] != (c - 1 if side < 0 else c + 1):
-            return
-        min_w = min(width[y] for y in range(y0, y1 + 1))
-        if width[lip_row] > min_w + 1:  # bar-wide lip, not a foot flare
-            return
-        for y in fill_rows:
-            if width[y] <= min_w + 1 and not on[y][tgt]:
-                add.add((tgt, y))
-
-    for y0, y1 in runs(left):
-        if y1 - y0 + 1 < 4:
-            continue
-        c = left[y0]
-        if y1 + 1 < h and left[y1 + 1] is not None:  # flared lip below
-            bridge(left, y0, y1, -1, y1 + 1, range(y0 + 1, y1 + 1))
-        if y0 - 1 >= 0 and left[y0 - 1] is not None:  # flared lip above
-            bridge(left, y0, y1, -1, y0 - 1, range(y0, y1))
-    for y0, y1 in runs(right):
-        if y1 - y0 + 1 < 4:
-            continue
-        c = right[y0]
-        if y1 + 1 < h and right[y1 + 1] is not None:
-            bridge(right, y0, y1, +1, y1 + 1, range(y0 + 1, y1 + 1))
-        if y0 - 1 >= 0 and right[y0 - 1] is not None:
-            bridge(right, y0, y1, +1, y0 - 1, range(y0, y1))
-    return add
-
-
-def smooth_scale2x(img):
-    """2x upscale with additive-only smoothing (never rounds).
-
-    Two additive-only passes, both binary (no grey):
-
-    1. Bridge: a straight outer run of 4+ rows recessed exactly 1px from
-       a flared foot-like lip is brought flush with the lip (bar rows
-       skipped), so a pinched stem section matches its foot instead of
-       stepping in and out.
-    2. Step interpolation: a source-off pixel gains a single midway
-       subpixel only where two perpendicular neighbours form a genuine
-       1px step (the notch of a staircase on a diagonal or curve),
-       turning a chunky 2-LED jump into an even staircase. Fills are
-       suppressed wherever the same row continues past the notch (bar
-       meets stem, counters, straight edges), so those stay sharp.
-
-    Nothing is ever removed: square corners, bar ends, dots and counters
-    stay exactly as the font designer drew them. Out-of-bounds neighbours
-    read as off.
-    """
-    from PIL import Image
-    w, h = img.size
-    on, ink = _strip_mask_and_ink(img)
-    for (ax, ay) in _bridge_additions(on, w, h):
-        on[ay][ax] = True
-        if ink[ay][ax] is None:
-            src = ink[ay][ax + 1] or ink[ay][ax - 1] or (255, 176, 0)
-            ink[ay][ax] = src[:3] if isinstance(src, tuple) else (255, 176, 0)
-    has_alpha = "A" in (img.getbands() or ())
-    mode = "RGBA" if has_alpha else "RGB"
-    out = Image.new(mode, (w * 2, h * 2), (0, 0, 0, 0) if has_alpha else (0, 0, 0))
-    opx = out.load()
-
-    def _on(x, y):
-        if 0 <= x < w and 0 <= y < h:
-            return on[y][x]
-        return False
-
-    def _val(x, y):
-        """Output pixel value of the source pixel at (x, y)."""
-        if 0 <= x < w and 0 <= y < h and on[y][x]:
-            c = ink[y][x] or (255, 176, 0)
-            return (c[0], c[1], c[2], 255) if has_alpha else (c[0], c[1], c[2])
-        return (0, 0, 0, 0) if has_alpha else (0, 0, 0)
-
-    for yy in range(h):
-        for xx in range(w):
-            if on[yy][xx]:
-                c = ink[yy][xx]
-                fill = (c[0], c[1], c[2], 255) if has_alpha else (c[0], c[1], c[2])
-                opx[xx * 2, yy * 2] = fill
-                opx[xx * 2 + 1, yy * 2] = fill
-                opx[xx * 2, yy * 2 + 1] = fill
-                opx[xx * 2 + 1, yy * 2 + 1] = fill
-                continue
-            # Source-off: add one midway pixel per genuine step, never cut.
-            # Each case is suppressed when the same row runs past the notch
-            # (bar, counter, straight edge) - only true steps interpolate.
-            b = _on(xx, yy - 1)
-            d = _on(xx - 1, yy)
-            f = _on(xx + 1, yy)
-            hh = _on(xx, yy + 1)
-            # top-left bridges D+B, top-right B+F, bottom-left D+H, bottom-right H+F
-            if d and b and not hh and not f and not _on(xx + 1, yy - 1):
-                opx[xx * 2, yy * 2] = _val(xx - 1, yy)
-            if b and f and not d and not hh and not _on(xx - 1, yy - 1):
-                opx[xx * 2 + 1, yy * 2] = _val(xx + 1, yy)
-            if d and hh and not b and not f and not _on(xx + 1, yy + 1):
-                opx[xx * 2, yy * 2 + 1] = _val(xx - 1, yy)
-            if hh and f and not d and not b and not _on(xx - 1, yy + 1):
-                opx[xx * 2 + 1, yy * 2 + 1] = _val(xx + 1, yy)
-    return out
-
-
 def scale_strip(img, scale: int):
-    """Scale a 1:1 text strip: Scale2x smoothing at 2x, NEAREST otherwise."""
+    """Scale a 1:1 text strip with crisp NEAREST (direct scale-up, no
+    smoothing) so glyphs render exactly as designed."""
     from PIL import Image
     try:
         scale = int(scale or 1)
@@ -352,6 +190,4 @@ def scale_strip(img, scale: int):
         scale = 1
     if scale <= 1:
         return img
-    if scale == 2:
-        return smooth_scale2x(img)
     return img.resize((img.width * scale, img.height * scale), Image.NEAREST)
