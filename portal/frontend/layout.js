@@ -159,6 +159,7 @@ const LayoutEditor = (() => {
   };
   let raf = 0;
   let ed = null; // editor state
+  let openSeq = 0; // generation token: stale async opens abort instead of clobbering the live session
 
   function stop() { if (raf) cancelAnimationFrame(raf); raf = 0; ed = null; }
 
@@ -864,7 +865,10 @@ const LayoutEditor = (() => {
            fields: { num: dest.num || serviceNumber || "", via: dest.via || "", dest: dest.dest || "" },
            pages: (ctx.pages && ctx.pages.length ? ctx.pages :
              [{ via: dest.via || "", dest: dest.dest || "" }]),
-           ovText: "", extraKeys, displays, apiFn, errFn };
+           ovText: "", extraKeys, displays, apiFn, errFn,
+           gen: ++openSeq };
+    const mySeq = ed.gen;
+    const alive = () => ed && ed.gen === mySeq;
     const loadHanIds = (tries) => {
       apiFn("/api/fonts").then((r) => {
         if (!ed) return;
@@ -999,6 +1003,7 @@ const LayoutEditor = (() => {
       try {
         const d = disp();
         const r = await apiFn(`/api/destinations/${did}/layouts/${encodeURIComponent(d.name)}`);
+        if (!alive()) return; // superseded (navigated away) while fetching — don't clobber the live session
         fitScales();
         if (r.layout) { ed.lay = r.layout; ed.src = r.source; }
         else { ed.lay = blank(d.width_px, d.height_px); ed.src = "none yet (blank canvas)"; }
@@ -1010,7 +1015,11 @@ const LayoutEditor = (() => {
         const ovBox = document.getElementById("lay-overflow");
         if (ovBox) { ovBox.checked = !!ed.lay.allow_overflow; }
         updateStatus(); drawEditor(); renderProps(); renderOverride(); syncPageTab();
-      } catch (e) { document.getElementById("lay-err").textContent = String(e.message || e); }
+      } catch (e) {
+        if (!alive()) return; // stale session — its DOM is gone, nothing to report into
+        const box = document.getElementById("lay-err");
+        if (box) box.textContent = String(e.message || e);
+      }
     };
     const moveBoardTab = async (dir) => {
       if (!ed) return;
@@ -1195,6 +1204,7 @@ const LayoutEditor = (() => {
     };
     bindMouse();
     await doLoad();
+    if (!alive()) return; // superseded while loading — leave the live session alone
     if (preTab && preTab !== 1 && orderedBoardPages().some((pg) => pg.position === preTab)) switchBoardTab(preTab);
     readFields();
     raf = requestAnimationFrame(loop);

@@ -569,7 +569,6 @@ function goProgPage(pid, page, extra) {
       renderProgram();
     }
     setURL(progPageURL(pid, page, extra));
-    LayoutEditor.stop();
     if (S.curProg) setTitle(`${S.curProg.name || ""} - ${page}`);
   })();
 }
@@ -585,7 +584,9 @@ function goDest(pid, code, view) {
       S.progView = { page: "dest", destCode: code, destView: view || null };
       renderProgram();
     }
-    LayoutEditor.stop();
+    // NOTE: no LayoutEditor.stop() here — renderDestPage above just opened
+    // the display/stops/pages editor (async layout fetch in flight); stopping
+    // now would kill it and leave a dead canvas until reload.
     const found = findDestByCode(code);
     if (!found) {
       err(`Destination ${code} is not in this program.`);
