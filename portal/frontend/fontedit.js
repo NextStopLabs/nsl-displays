@@ -2,21 +2,20 @@
    Mounted inside the Fonts tab by fonts.js (window.FontEdit.mount). */
 "use strict";
 (function () {
-  const CELL = 22;
   const ED = { model: null, code: 65, undo: [], clip: null, isNew: false };
   let mountEl = null;
   const $ = (id) => document.getElementById(id);
 
   window.FontEdit = {
-  pure: { blank, fromFntText, toFntText, fromBDF, toBDF },
+  pure: { blank, fromFntText, toFntText, fromBDF, toBDF, doubleModel },
   mount(el) {
     mountEl = el;
     el.innerHTML = `
     <div class="group"><div class="grouptitle">Font editor (.Fnt / .BDF)</div>
-      <p class="hint">Pick an existing font, start a new one, or import a file. Click squares to draw (drag paints). Advance width is the red line. Use it then Download or Upload to the portal.</p>
+      <p class="hint">Pick an existing font, start a new one, or import a file. Click squares to draw (drag paints). Advance width is the red line. <b>×2 upscale</b> doubles the loaded font into a new font you can fix up pixel by pixel. Use it then Download or Upload to the portal.</p>
       <div class="row">
         <div class="col"><label for="fe-src">Existing font</label><select id="fe-src"><option value="">(loading…)</option></select></div>
-        <div style="align-self:end" class="row"><button id="fe-load">Load</button><button id="fe-new">New</button>
+        <div style="align-self:end" class="row"><button id="fe-load">Load</button><button id="fe-new">New</button><button id="fe-x2" title="Double the loaded font into a new font for manual touch-up">×2 upscale</button>
         <button id="fe-imp-fnt">Import .Fnt</button><button id="fe-imp-bdf">Import .BDF</button></div>
       </div>
       <input id="fe-file" type="file" accept=".Fnt,.fnt,.bdf,.BDF" style="display:none">
@@ -73,10 +72,11 @@
   const err = (t) => { $("fe-err").textContent = t || ""; };
   const M = () => ED.model;
 
-  /* ---------- model ---------- */
+  /* ---------- model (column bitmasks are BigInt: fonts can be taller
+     than 32px, where JS 32-bit bitwise ops would wrap and corrupt) ---------- */
   function blank(stem, h, w) {
     const adv = {}, cols = {};
-    for (let c = 32; c < 256; c++) { adv[c] = 0; cols[c] = new Array(w).fill(0); }
+    for (let c = 32; c < 256; c++) { adv[c] = 0; cols[c] = new Array(w).fill(0n); }
     return { stem, magic: "2", tail: ["0", "0"], height: h, maxwidth: w, adv, cols };
   }
   function fromServer(detail, stem) {
@@ -85,8 +85,8 @@
       const c = parseInt(k, 10);
       if (!(c >= 32 && c < 256) || !Array.isArray(v)) continue;
       m.adv[c] = v[0] | 0;
-      const cc = new Array(m.maxwidth).fill(0);
-      for (let i = 0; i < Math.min(m.maxwidth, v.length - 1); i++) cc[i] = v[i + 1] | 0;
+      const cc = new Array(m.maxwidth).fill(0n);
+      for (let i = 0; i < Math.min(m.maxwidth, v.length - 1); i++) cc[i] = BigInt(v[i + 1]);
       m.cols[c] = cc;
     }
     return m;
@@ -103,7 +103,7 @@
     let i = 5 + 224;
     for (let c = 32; c < 256; c++) {
       m.adv[c] = widths[c - 32] | 0;
-      m.cols[c] = toks.slice(i, i + w).map(Number);
+      m.cols[c] = toks.slice(i, i + w).map((t) => BigInt(t));
       i += w;
     }
     return m;
@@ -115,8 +115,34 @@
     const widths = [];
     for (let c = 32; c < 256; c++) widths.push(m.adv[c] | 0);
     out.push(widths.join(" "));
-    for (let c = 32; c < 256; c++) out.push(m.cols[c].map((v) => v | 0).join(" "));
+    for (let c = 32; c < 256; c++) out.push(m.cols[c].map((v) => v.toString()).join(" "));
     return out.join("\n") + "\n";
+  }
+
+  /* ---------- x2 upscale: double the loaded font into a new model for
+     manual touch-up (each pixel becomes a 2x2 block, advances double).
+     Refuses above 64x64 so the grid stays editable and files stay small. */
+  function doubleModel(m) {
+    const h2 = m.height * 2, w2 = m.maxwidth * 2;
+    if (!(h2 >= 1 && w2 >= 1)) throw new Error("nothing to upscale");
+    if (h2 > 64 || w2 > 64) throw new Error(`x2 would be ${w2}x${h2}px - max 64x64`);
+    const stem = ((m.stem || "font").replace(/x2$/, "") + "x2").replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 64) || "fontx2";
+    const out = blank(stem, h2, w2);
+    out.magic = m.magic; out.tail = m.tail.slice();
+    for (let c = 32; c < 256; c++) {
+      out.adv[c] = Math.max(0, Math.min(w2, (m.adv[c] | 0) * 2));
+      const cc = new Array(w2).fill(0n);
+      for (let x = 0; x < w2; x++) {
+        const sv = m.cols[c][x >> 1];
+        const svb = typeof sv === "bigint" ? sv : BigInt(sv | 0);
+        if (!svb) continue;
+        let v = 0n;
+        for (let r = 0; r < m.height; r++) if (svb & (1n << BigInt(r))) v |= (0b11n << BigInt(r * 2));
+        cc[x] = v;
+      }
+      out.cols[c] = cc;
+    }
+    return out;
   }
 
   /* ---------- BDF ---------- */
@@ -166,21 +192,21 @@
       if (g.xoff || g.yoff) warns.push(`U+${g.enc.toString(16).toUpperCase()}: offset ${g.xoff},${g.yoff} applied by shift`);
       const adv = Math.max(0, Math.min(m.maxwidth, g.dw != null ? g.dw : g.w));
       m.adv[g.enc] = adv;
-      const cc = new Array(m.maxwidth).fill(0);
+      const cc = new Array(m.maxwidth).fill(0n);
       for (let r = 0; r < Math.min(g.h, g.bmp.length, m.height); r++) {
         const bits = hexRowToBits(g.bmp[r], g.w);
         for (let x = 0; x < Math.min(g.w, m.maxwidth); x++) {
-          if (bits[x]) cc[x] |= (1 << r);
+          if (bits[x]) cc[x] |= (1n << BigInt(r));
         }
       }
       // yoff shifts the drawing down, xoff shifts right (clip)
       if (g.yoff > 0 || g.xoff > 0) {
-        const sh = new Array(m.maxwidth).fill(0);
+        const sh = new Array(m.maxwidth).fill(0n);
         for (let x = 0; x < m.maxwidth; x++) {
-          let v = 0;
+          let v = 0n;
           for (let r = 0; r < m.height; r++) {
             const sx = x - g.xoff, sr = r - g.yoff;
-            if (sx >= 0 && sr >= 0 && (cc[sx] & (1 << sr))) v |= (1 << r);
+            if (sx >= 0 && sr >= 0 && (cc[sx] & (1n << BigInt(sr)))) v |= (1n << BigInt(r));
           }
           sh[x] = v;
         }
@@ -205,7 +231,7 @@
         `SWIDTH ${(adv * 1000 / m.maxwidth) | 0} 0`, `DWIDTH ${adv} 0`, `BBX ${adv} ${m.height} 0 0`, "BITMAP");
       for (let r = 0; r < m.height; r++) {
         const bits = [];
-        for (let x = 0; x < adv; x++) bits.push((m.cols[c][x] & (1 << r)) ? 1 : 0);
+        for (let x = 0; x < adv; x++) bits.push((m.cols[c][x] & (1n << BigInt(r))) ? 1 : 0);
         L.push(bits.length ? bitsToHexRow(bits) : "00");
       }
       L.push("ENDCHAR");
@@ -232,6 +258,15 @@
       const stem = ($("fe-stem").value.trim() || "myfont").replace(/[^A-Za-z0-9_.-]/g, "_");
       ED.model = blank(stem, h, w); ED.isNew = true; ED.code = 65; ED.undo = [];
       afterLoad(`New font ${stem}: ${h}px tall, max width ${w}.`);
+    };
+    $("fe-x2").onclick = () => {
+      err(""); msg("");
+      if (!M()) { err("Load a font first, then upscale it."); return; }
+      try {
+        ED.model = doubleModel(M());
+        ED.isNew = true; ED.code = 65; ED.undo = [];
+        afterLoad(`Upscaled ×2 → ${ED.model.stem} (${ED.model.height}px, max width ${ED.model.maxwidth}). Fix pixels, then Upload to save it as a new font on the server.`);
+      } catch (e) { err(String(e.message || e)); }
     };
     let importKind = "fnt";
     $("fe-imp-fnt").onclick = () => { importKind = "fnt"; $("fe-file").click(); };
@@ -267,14 +302,14 @@
       drawGrid(); drawPreview(); markStrip();
     });
     const tool = (id, fn) => $(id).onclick = () => { if (!M()) return; pushUndo(); fn(); drawGrid(); drawPreview(); markStrip(); };
-    tool("fe-clear", () => M().cols[ED.code].fill(0));
-    tool("fe-fill", () => M().cols[ED.code].fill((1 << M().height) - 1));
-    tool("fe-inv", () => { const m = M().cols[ED.code], mk = (1 << M().height) - 1; for (let i = 0; i < m.length; i++) m[i] = (~m[i]) & mk; });
+    tool("fe-clear", () => M().cols[ED.code].fill(0n));
+    tool("fe-fill", () => M().cols[ED.code].fill((1n << BigInt(M().height)) - 1n));
+    tool("fe-inv", () => { const m = M().cols[ED.code], mk = (1n << BigInt(M().height)) - 1n; for (let i = 0; i < m.length; i++) m[i] = (~m[i]) & mk; });
     tool("fe-flip", () => M().cols[ED.code].reverse());
     tool("fe-l", () => shift(-1, 0)); tool("fe-r", () => shift(1, 0));
     tool("fe-u", () => shift(0, -1)); tool("fe-d", () => shift(0, 1));
     $("fe-copy").onclick = () => { if (M()) ED.clip = { adv: M().adv[ED.code], cols: M().cols[ED.code].slice() }; };
-    $("fe-paste").onclick = () => { if (M() && ED.clip) { pushUndo(); M().adv[ED.code] = ED.clip.adv; M().cols[ED.code] = ED.clip.cols.slice(0, M().maxwidth); while (M().cols[ED.code].length < M().maxwidth) M().cols[ED.code].push(0); drawGrid(); drawPreview(); markStrip(); } };
+    $("fe-paste").onclick = () => { if (M() && ED.clip) { pushUndo(); M().adv[ED.code] = ED.clip.adv; M().cols[ED.code] = ED.clip.cols.slice(0, M().maxwidth).map((v) => typeof v === "bigint" ? v : BigInt(v | 0)); while (M().cols[ED.code].length < M().maxwidth) M().cols[ED.code].push(0n); drawGrid(); drawPreview(); markStrip(); } };
     $("fe-undo").onclick = undo;
     $("fe-prev").addEventListener("input", drawPreview);
     $("fe-dl-fnt").onclick = () => download(toFntText(), M().stem + ".Fnt", "text/plain");
@@ -297,14 +332,15 @@
     bindGrid();
   }
   function shift(dx, dy) {
-    const m = M(), cc = m.cols[ED.code], n = new Array(m.maxwidth).fill(0);
+    const m = M(), cc = m.cols[ED.code], n = new Array(m.maxwidth).fill(0n);
     for (let x = 0; x < m.maxwidth; x++) {
       const sx = x - dx;
       if (sx < 0 || sx >= m.maxwidth) continue;
-      let v = 0;
+      const col = typeof cc[sx] === "bigint" ? cc[sx] : BigInt(cc[sx] | 0);
+      let v = 0n;
       for (let r = 0; r < m.height; r++) {
         const sr = r - dy;
-        if (sr >= 0 && (cc[sx] & (1 << sr))) v |= (1 << r);
+        if (sr >= 0 && (col & (1n << BigInt(sr)))) v |= (1n << BigInt(r));
       }
       n[x] = v;
     }
@@ -362,17 +398,18 @@
     });
   }
 
-  /* ---------- grid ---------- */
+  /* ---------- grid (smaller cells for tall fonts so the grid fits) ---------- */
+  const cellSize = () => (M() && M().height > 32 ? 14 : 22);
   function drawGrid() {
     const cv = $("fe-grid");
     if (!M()) { cv.width = 200; cv.height = 60; return; }
-    const m = M();
+    const m = M(), CELL = cellSize();
     cv.width = m.maxwidth * CELL; cv.height = m.height * CELL;
     const g = cv.getContext("2d");
     g.fillStyle = "#000"; g.fillRect(0, 0, cv.width, cv.height);
     const cc = m.cols[ED.code];
     for (let x = 0; x < m.maxwidth; x++) for (let r = 0; r < m.height; r++) {
-      g.fillStyle = (cc[x] & (1 << r)) ? "#FFB000" : "#1a1a1a";
+      g.fillStyle = (cc[x] & (1n << BigInt(r))) ? "#FFB000" : "#1a1a1a";
       g.fillRect(x * CELL + 1, r * CELL + 1, CELL - 2, CELL - 2);
     }
     // advance line
@@ -391,6 +428,7 @@
     const cv = () => $("fe-grid");
     let painting = null;
     const cell = (e) => {
+      const CELL = cellSize();
       const r = cv().getBoundingClientRect();
       return { x: Math.floor((e.clientX - r.left) / (r.width / M().maxwidth)),
                y: Math.floor((e.clientY - r.top) / (r.height / M().height)) };
@@ -402,7 +440,7 @@
       const { x, y } = cell(e);
       if (x < 0 || x >= M().maxwidth || y < 0 || y >= M().height) return;
       pushUndo();
-      painting = (M().cols[ED.code][x] & (1 << y)) ? 0 : 1;
+      painting = (M().cols[ED.code][x] & (1n << BigInt(y))) ? 0 : 1;
       dot(x, y, painting);
     });
     cv().addEventListener("pointermove", (e) => {
@@ -417,7 +455,7 @@
   }
   function dot(x, y, v) {
     const cc = M().cols[ED.code];
-    if (v) cc[x] |= (1 << y); else cc[x] &= ~(1 << y);
+    if (v) cc[x] |= (1n << BigInt(y)); else cc[x] &= ~(1n << BigInt(y));
     drawGrid(); drawPreview();
   }
 
@@ -438,7 +476,7 @@
       const adv = (code >= 32 && code < 256 && M().adv[code] != null) ? M().adv[code] : (M().adv[63] || 0);
       for (let x = 0; x < Math.min(adv, M().maxwidth); x++)
         for (let r = 0; r < M().height; r++)
-          if (cc[x] & (1 << r)) { g.fillStyle = "#FFB000"; g.fillRect((cx + x) * z + 4, r * z + 4, z, z); }
+          if (cc[x] & (1n << BigInt(r))) { g.fillStyle = "#FFB000"; g.fillRect((cx + x) * z + 4, r * z + 4, z, z); }
       cx += adv;
     }
     g.fillStyle = "rgba(0,0,0,.45)";
