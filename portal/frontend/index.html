@@ -1,5 +1,5 @@
 <!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1">
-<title>NSL Portal</title><link rel=icon href=data:,><link rel=stylesheet href="styles.css">
+<title>NSL Portal</title><link rel=icon href=data:,>
 </head><body>
 <div class=app>
   <div class=titlebar>
@@ -289,9 +289,20 @@
   </div>
 </div>
 
-<script src="layout.js"></script>
-<script src="nextstop.js"></script>
-<script src="fonts.js"></script>
-<script src="fontedit.js"></script>
-<script src="app.js"></script>
+<script>
+/* Asset loader: resolves the /static/ base from the page URL itself, so the
+   app boots at any depth (/static/…, /portal/static/…, /cloud/static/…)
+   and behind any proxy prefix. Static relative tags would resolve against
+   deep page URLs (e.g. /static/<pid>/dests/<code>/layout.js) and 404. Only
+   the browser knows the deployment prefix (proxies strip it), so the
+   backend cannot do this. Scripts keep async=false to preserve order. */
+(function () {
+  var p = location.pathname, i = p.indexOf("/static/");
+  var base = i >= 0 ? p.slice(0, i + 8) : p.replace(/[^/]*$/, "");
+  function css(h) { var l = document.createElement("link"); l.rel = "stylesheet"; l.href = base + h; document.head.appendChild(l); }
+  function js(s) { var e = document.createElement("script"); e.async = false; e.src = base + s; document.head.appendChild(e); }
+  css("styles.css");
+  js("layout.js"); js("nextstop.js"); js("fonts.js"); js("fontedit.js"); js("app.js");
+})();
+</script>
 </body></html>
