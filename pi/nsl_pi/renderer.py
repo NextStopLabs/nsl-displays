@@ -145,13 +145,69 @@ def slot_for_layout(layout: dict | None, now: float | None) -> int:
 
 
 # Scroll timing: every page entry holds the text static for HOLD_S, then
-# scrolls at PX_S, then holds a short blank (END_HOLD_S + GAP_PX) before the
-# page changes. GAP/END replace the old `tw + ww` loop whose blank lasted
-# `ww / 20` seconds (up to ~8 s on a 240px board).
+# scrolls at PX_S, then holds the finished position for the element's
+# pause before the page changes.
+# Two scroll styles per element (`scroll_mode`):
+# - "through" (default, current behaviour): text scrolls fully off the
+#   box, leaving a short trailing gap (GAP_PX / `scroll_gap`) + end hold.
+# - "snap": text scrolls only until its last char is just visible
+#   (offset stops at tw - ww), holds for its pause, then snaps back to
+#   the start when the page changes.
 SCROLL_PX_S = 20.0
 SCROLL_HOLD_S = 1.0
 SCROLL_END_HOLD_S = 0.5
+SCROLL_SNAP_END_HOLD_S = 1.5
 SCROLL_GAP_PX = 8
+SCROLL_MODES = {"through", "snap"}
+
+
+def scroll_mode_of(el: dict) -> str:
+    """Scroll style for one element: "through" or "snap" (default through)."""
+    try:
+        m = str((el or {}).get("scroll_mode", "through") or "through").strip().lower()
+    except Exception:
+        return "through"
+    return m if m in SCROLL_MODES else "through"
+
+
+def scroll_gap_of(el: dict) -> int:
+    """Trailing blank px for "through" scrolling (the visible seam)."""
+    try:
+        g = int((el or {}).get("scroll_gap", SCROLL_GAP_PX))
+    except (TypeError, ValueError):
+        return int(SCROLL_GAP_PX)
+    return max(0, min(64, g))
+
+
+def scroll_pause_of(el: dict) -> float:
+    """End pause in seconds: finished text holds this long before the page moves on.
+
+    Defaults: 0.5 s for "through", 1.5 s for "snap" (so the last chars can be
+    read before the snap back). Per-element `scroll_pause` (0..10) overrides.
+    """
+    try:
+        raw = (el or {}).get("scroll_pause", None)
+        if raw is None or raw == "":
+            raise ValueError("default")
+        p = float(raw)
+    except (TypeError, ValueError):
+        return SCROLL_SNAP_END_HOLD_S if scroll_mode_of(el) == "snap" else SCROLL_END_HOLD_S
+    return max(0.0, min(10.0, p))
+
+
+def scroll_travel_px(el: dict, tw: int, ww: int) -> int:
+    """Pixel distance an element scrolls: through -> off-screen, snap -> last char visible."""
+    try:
+        tw_i = int(tw)
+    except (TypeError, ValueError):
+        return 0
+    try:
+        ww_i = int(ww)
+    except (TypeError, ValueError):
+        ww_i = 0
+    if scroll_mode_of(el) == "snap":
+        return max(0, tw_i - max(0, ww_i))
+    return max(0, tw_i + scroll_gap_of(el))
 
 
 def page_seconds_of(layout: dict | None) -> float:
@@ -181,21 +237,53 @@ def page_seconds_at(pages: list[dict] | None, idx: int) -> float | None:
     return f if f > 0 else None
 
 
-def scroll_offset_for_width(tw: int, page_elapsed: float | None) -> int:
-    """Pixel offset into a scrolling strip for time since page entry."""
-    try:
-        total = int(tw) + int(SCROLL_GAP_PX)
-    except (TypeError, ValueError):
-        return 0
+def scroll_offset_for_width(tw: int, page_elapsed: float | None,
+                            ww: int | None = None,
+                            el: dict | None = None) -> int:
+    """Pixel offset into a scrolling strip for time since page entry.
+
+    ``ww``/``el`` select the scroll style: "through" scrolls fully off
+    (``tw + gap``), "snap" stops with the last char just visible
+    (``tw - ww``) and holds there until the page changes. Extra args are
+    optional so legacy callers ``scroll_offset_for_width(tw, elapsed)``
+    keep working (through style, default gap).
+    """
+    e = el if isinstance(el, dict) else {}
+    if scroll_mode_of(e) == "snap":
+        try:
+            wwi = int(ww) if ww is not None else 0
+        except (TypeError, ValueError):
+            wwi = 0
+        try:
+            total = max(0, int(tw) - max(0, wwi))
+        except (TypeError, ValueError):
+            return 0
+    else:
+        try:
+            total = int(tw) + int(scroll_gap_of(e))
+        except (TypeError, ValueError):
+            return 0
     if total <= 0:
         return 0
     try:
-        el = float(page_elapsed) if page_elapsed is not None else 0.0
+        now_el = float(page_elapsed) if page_elapsed is not None else None
     except (TypeError, ValueError):
-        el = 0.0
-    if el < SCROLL_HOLD_S:
+        now_el = None
+    if now_el is None:
+        # Legacy wall-clock fallback (no page entry time): loop over the
+        # travel plus the end pause (held at the finished position).
+        import time as _t
+        try:
+            loop_px = float(total) + float(scroll_pause_of(e)) * float(SCROLL_PX_S)
+        except Exception:
+            loop_px = float(total)
+        if loop_px <= 0:
+            return 0
+        dist = (float(_t.time()) * float(SCROLL_PX_S)) % loop_px
+        return int(min(float(total), dist))
+    if now_el < SCROLL_HOLD_S:
         return 0
-    dist = (el - SCROLL_HOLD_S) * SCROLL_PX_S
+    dist = (now_el - SCROLL_HOLD_S) * SCROLL_PX_S
     if dist <= 0:
         return 0
     return int(min(total, dist))
@@ -256,7 +344,8 @@ def page_scroll_need(layout: dict, fields: dict, override_text: str,
                      board_position: int | None) -> float:
     """Extra seconds a page needs so its scrolling text finishes.
 
-    Max over visible scrolling elements of ``(tw + GAP) / PX_S``; 0 when
+    Max over visible scrolling elements of travel / PX_S, where travel is
+    ``tw + gap`` for "through" or ``max(0, tw - ww)`` for "snap"; 0 when
     nothing scrolls.
     """
     active_elements, legacy_filter = _active_elements_for_board(layout, board_position)
@@ -295,15 +384,60 @@ def page_scroll_need(layout: dict, fields: dict, override_text: str,
         scroll = el.get("scroll", "none")
         if scroll != "always" and not (scroll == "if_too_long" and tw > ww):
             continue
-        need = max(need, (float(tw) + float(SCROLL_GAP_PX)) / SCROLL_PX_S)
+        need = max(need, float(scroll_travel_px(el, tw, ww)) / SCROLL_PX_S)
     return need
+
+
+def page_scroll_total(layout: dict, fields: dict, override_text: str,
+                      board_position: int | None) -> float:
+    """Full hold + scroll + end-pause needed: max over scrolling elements."""
+    active_elements, legacy_filter = _active_elements_for_board(layout, board_position)
+    ov = (layout or {}).get("override", {})
+    mode = ov.get("mode", "replace")
+    override_active = bool(override_text)
+    if mode == "full" and override_active:
+        return 0.0
+    hide = set(ov.get("hide", [])) if override_active and mode in ("replace", "hide_others") else set()
+    if mode == "hide_others" and override_active:
+        replaces = ov.get("replaces", "dest")
+        for el in active_elements:
+            if el.get("field") == replaces:
+                hide = {e.get("field") for e in active_elements if e.get("field") != replaces}
+                break
+    total = 0.0
+    for el in active_elements:
+        if legacy_filter and not element_shows_on(el, board_position or 0):
+            continue
+        if el.get("field") in hide:
+            continue
+        if el.get("type") == "image":
+            continue
+        if not _visible(el, fields, override_active):
+            continue
+        text = _element_text(el, fields, override_text, layout)
+        if not text:
+            continue
+        try:
+            ww = int(el["w"])
+        except (TypeError, ValueError, KeyError):
+            continue
+        tw = _tw_for_element(el, text)
+        if tw is None:
+            continue
+        scroll = el.get("scroll", "none")
+        if scroll != "always" and not (scroll == "if_too_long" and tw > ww):
+            continue
+        total = max(total, SCROLL_HOLD_S
+                    + float(scroll_travel_px(el, tw, ww)) / SCROLL_PX_S
+                    + float(scroll_pause_of(el)))
+    return total
 
 
 def page_duration(layout: dict, fields: dict, override_text: str = "",
                   board_position: int | None = None, page_seconds: float | None = None) -> float:
     """Seconds a board page stays up: per-page `page_seconds` (else the
     layout `page_seconds` floor), extended until any scrolling text on it
-    finishes (hold + scroll + end-hold)."""
+    finishes (hold + scroll + end-pause, per-element `scroll_pause`)."""
     base = page_seconds_of(layout)
     if base <= 0:
         base = 3.0
@@ -312,10 +446,14 @@ def page_duration(layout: dict, fields: dict, override_text: str = "",
             base = float(page_seconds)
     except (TypeError, ValueError):
         pass
-    need = page_scroll_need(layout, fields, override_text, board_position)
-    if need <= 0:
-        return base
-    return max(base, SCROLL_HOLD_S + need + SCROLL_END_HOLD_S)
+    total = page_scroll_total(layout, fields, override_text, board_position)
+    if total <= 0:
+        # Fall back to the travel-only helper for callers that stub it.
+        need = page_scroll_need(layout, fields, override_text, board_position)
+        if need <= 0:
+            return base
+        return max(base, SCROLL_HOLD_S + need + SCROLL_END_HOLD_S)
+    return max(base, total)
 
 
 def pick_slot(durations: list[float], now: float) -> tuple[int, float]:
@@ -627,12 +765,12 @@ def render_frame(layout: dict, fields: dict, override_text: str = "",
                 if scroll_px is not None:
                     off = int(scroll_px)
                 elif page_elapsed is not None:
-                    off = scroll_offset_for_width(tw, page_elapsed)
+                    off = scroll_offset_for_width(tw, page_elapsed, ww, el)
                 else:
-                    off = int(now * 20) % (tw + ww)
-                # Element-sized box: text starts at the left edge (off=0)
-                # and scrolls out, leaving only a short trailing gap before
-                # the page changes (no more `ww`-wide blank dwell).
+                    off = scroll_offset_for_width(tw, None, ww, el)
+                # Element-sized box: text starts at the left edge (off=0).
+                # "through" scrolls fully out with a short trailing gap;
+                # "snap" stops with the last char visible and holds there.
                 box = Image.new("RGB", (ww, hh), colour if invert else bg)
                 sy = ty - y
                 sx0 = max(0, off)
@@ -665,9 +803,9 @@ def render_frame(layout: dict, fields: dict, override_text: str = "",
             if scroll_px is not None:
                 off = int(scroll_px)
             elif page_elapsed is not None:
-                off = scroll_offset_for_width(tw, page_elapsed)
+                off = scroll_offset_for_width(tw, page_elapsed, ww, el)
             else:
-                off = int(now * 20) % (tw + ww)
+                off = scroll_offset_for_width(tw, None, ww, el)
             box = Image.new("RGB", (ww, hh), colour if invert else bg)
             dbox = ImageDraw.Draw(box)
             dbox.text((-off, hh // 2 if valign == "middle" else 0), text,

@@ -11,6 +11,7 @@ KNOWN_FONTS = {"pixel-small", "pixel-medium", "pixel-large", "pixel-huge", "mono
 ALIGNS = {"left", "centre", "center", "right"}
 VALIGNS = {"top", "middle", "bottom"}
 SCROLLS = {"none", "always", "if_too_long"}
+SCROLL_MODES = {"through", "snap"}
 SHOW_IFS = {"always", "has_text", "override_active", "override_inactive"}
 OVERRIDE_MODES = {"replace", "hide_others", "full"}
 
@@ -376,6 +377,22 @@ def _check_elements(els: list, ref: str, res: ValidationResult, disp: dict | Non
             res.errors.append(Issue("layout_valign", f"bad valign {el.get('valign')!r}", "layouts", tag))
         if el.get("scroll", "none") not in SCROLLS:
             res.errors.append(Issue("layout_scroll", f"bad scroll {el.get('scroll')!r}", "layouts", tag))
+        if el.get("scroll_mode", "through") not in SCROLL_MODES and el.get("scroll_mode") not in (None, ""):
+            res.errors.append(Issue("layout_scroll_mode", f"bad scroll_mode {el.get('scroll_mode')!r}", "layouts", tag))
+        if "scroll_gap" in el and el.get("scroll_gap") not in (None, ""):
+            try:
+                _sg = int(el.get("scroll_gap"))
+            except (TypeError, ValueError):
+                _sg = -1
+            if _sg < 0 or _sg > 64:
+                res.errors.append(Issue("layout_scroll_gap", "scroll_gap must be an integer 0..64", "layouts", tag))
+        if "scroll_pause" in el and el.get("scroll_pause") not in (None, ""):
+            try:
+                _sp = float(el.get("scroll_pause"))
+            except (TypeError, ValueError):
+                _sp = -1.0
+            if not 0.0 <= _sp <= 10.0:
+                res.errors.append(Issue("layout_scroll_pause", "scroll_pause must be 0..10 seconds", "layouts", tag))
         if el.get("show_if", "always") not in SHOW_IFS:
             res.errors.append(Issue("layout_show_if", f"bad show_if {el.get('show_if')!r}", "layouts", tag))
         # unscrollable overflow warning: fixed text wider than element without scroll

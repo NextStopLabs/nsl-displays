@@ -87,6 +87,29 @@ const LayoutEditor = (() => {
   }
   const hanScale = (el) => Math.max(1, Math.min(8, parseInt((el && el.scale) || 1, 10) || 1));
   const hanSpacing = (el) => { const v = parseInt((el && el.spacing) || 0, 10); return isNaN(v) ? 0 : Math.max(-8, Math.min(16, v)); };
+  // Scroll styles mirror pi/nsl_pi/renderer.py: "through" scrolls fully off
+  // with a gap seam, "snap" stops with the last char visible, holds for the
+  // end pause, then snaps back. Preview loops the hold/scroll/pause cycle.
+  function scrollStyle(el) {
+    const mode = el && el.scroll_mode === "snap" ? "snap" : "through";
+    let gap = parseInt(el && el.scroll_gap != null ? el.scroll_gap : 8, 10);
+    if (isNaN(gap)) gap = 8;
+    gap = Math.max(0, Math.min(64, gap));
+    let pause = parseFloat(el && el.scroll_pause != null ? el.scroll_pause : (mode === "snap" ? 1.5 : 0.5));
+    if (isNaN(pause)) pause = mode === "snap" ? 1.5 : 0.5;
+    pause = Math.max(0, Math.min(10, pause));
+    return { mode, gap, pause };
+  }
+  function scrollOff(tw, bw, el, t) {
+    const { mode, gap, pause } = scrollStyle(el);
+    const travel = mode === "snap" ? Math.max(0, tw - bw) : Math.max(0, tw + gap);
+    if (travel <= 0) return 0;
+    const HOLD = 1.0, PXS = 20;
+    const cycle = HOLD + travel / PXS + pause;
+    const e = ((t % cycle) + cycle) % cycle;
+    if (e < HOLD) return 0;
+    return Math.min(travel, Math.floor((e - HOLD) * PXS));
+  }
   function hanStrip(han, sc, text, colour, spacing) {
     const w1 = Math.max(1, hanWidth(han, text, spacing || 0)), h1 = han.height;
     const c1 = document.createElement("canvas");
@@ -468,7 +491,7 @@ const LayoutEditor = (() => {
           const sh = han.height * sc;
           const y0 = el.valign === "middle" ? by + Math.floor((bh - sh) / 2)
             : (el.valign === "bottom" ? by + bh - sh : by);
-          const offx = Math.floor(t * 20) % Math.floor(tw + bw);
+          const offx = scrollOff(tw, bw, el, t);
           const strip = hanStrip(han, sc, text, el.invert ? paper : ink, hsp);
           const s2 = document.createElement("canvas");
           s2.width = Math.ceil(tw + bw); s2.height = bh;
@@ -476,7 +499,7 @@ const LayoutEditor = (() => {
           g.drawImage(s2, offx, 0, bw, bh, bx, by, bw, bh);
         } else {
           g.fillStyle = el.invert ? paper : ink;
-          const offx = Math.floor(t * 20) % Math.floor(tw + bw);
+          const offx = scrollOff(tw, bw, el, t);
           let tx = bx + bw - offx;
           if (g.textAlign === "center") tx = bx + bw / 2 - offx + (tw + bw) / 2 - tw / 2;
           if (g.textAlign === "right") tx = bx + bw - offx;
@@ -616,9 +639,15 @@ const LayoutEditor = (() => {
     const textBehaviour = !isImage ? `
       <div class=row>
         <div style="flex:0 0 130px"><label>Scroll</label><select data-p=scroll>${["none", "always", "if_too_long"].map((a) => `<option${a === el.scroll ? " selected" : ""}>${a}</option>`).join("")}</select></div>
+        <div style="flex:0 0 130px"><label>Scroll style</label><select data-p=scroll_mode>${[["through", "Scrolls off"], ["snap", "Stops at end"]].map(([v, l]) => `<option value="${v}"${(el.scroll_mode || "through") === v ? " selected" : ""}>${l}</option>`).join("")}</select></div>
         <div style="flex:0 0 100px"><label>Flash ms</label><input data-p=flash_ms type=number min=0 step=100 value="${el.flash_ms || 0}"></div>
         <div style="flex:0 0 70px;display:flex;align-items:flex-end"><label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type=checkbox data-p=invert${el.invert ? " checked" : ""}> Invert</label></div>
-      </div>` : "";
+      </div>
+      <div class=row>
+        <div style="flex:0 0 130px"><label>Seam gap (px)</label><input data-p=scroll_gap type=number min=0 max=64 step=1 value="${el.scroll_gap ?? 8}"></div>
+        <div style="flex:0 0 130px"><label>End pause (s)</label><input data-p=scroll_pause type=number min=0 max=10 step=0.5 value="${el.scroll_pause ?? ((el.scroll_mode === "snap") ? 1.5 : 0.5)}"></div>
+      </div>
+      <div class=hint>Through = current: scrolls fully off with a gap seam. Snap = scrolls until the last char is just visible, holds for the end pause, then snaps back to the start.</div>` : "";
     box.innerHTML = `
       <div class="props-section"><div class="props-title">Position &amp; size</div>
         <div class=row>${num("x", "X")}${num("y", "Y")}${num("w", "Width")}${num("h", "Height")}</div>
@@ -641,10 +670,13 @@ const LayoutEditor = (() => {
     box.querySelectorAll("[data-p]").forEach((inp) => inp.addEventListener("change", () => {
       const k = inp.dataset.p;
       let v = inp.type === "checkbox" ? inp.checked : inp.value;
-      if (["x", "y", "w", "h", "flash_ms", "scale", "spacing"].includes(k))
+      if (["x", "y", "w", "h", "flash_ms", "scale", "spacing", "scroll_gap"].includes(k))
         v = k === "scale" ? Math.min(8, Math.max(1, parseInt(v || "1", 10) || 1))
           : k === "spacing" ? Math.min(16, Math.max(-8, parseInt(v || "0", 10) || 0))
+          : k === "scroll_gap" ? Math.min(64, Math.max(0, parseInt(v || "0", 10) || 0))
           : Math.max(k === "w" || k === "h" ? 1 : 0, parseInt(v || "0", 10));
+      if (k === "scroll_pause")
+        v = Math.min(10, Math.max(0, parseFloat(v || "0") || 0));
       if (k === "font-size") {
         const styles = stylesForSize(v);
         const newFont = styles[0] || v;

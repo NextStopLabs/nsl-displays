@@ -143,6 +143,28 @@ const Preview = (() => {
     const pe = lay.page_elements || {};
     return pe[boardPos] || pe[String(boardPos)] || lay.elements || [];
   }
+  // Scroll styles mirror pi/nsl_pi/renderer.py: "through" scrolls fully off
+  // with a gap seam, "snap" stops with the last char visible then snaps back.
+  function scrollStyle(el) {
+    const mode = el && el.scroll_mode === "snap" ? "snap" : "through";
+    let gap = parseInt(el && el.scroll_gap != null ? el.scroll_gap : 8, 10);
+    if (isNaN(gap)) gap = 8;
+    gap = Math.max(0, Math.min(64, gap));
+    let pause = parseFloat(el && el.scroll_pause != null ? el.scroll_pause : (mode === "snap" ? 1.5 : 0.5));
+    if (isNaN(pause)) pause = mode === "snap" ? 1.5 : 0.5;
+    pause = Math.max(0, Math.min(10, pause));
+    return { mode, gap, pause };
+  }
+  function scrollOff(tw, bw, el, t) {
+    const { mode, gap, pause } = scrollStyle(el);
+    const travel = mode === "snap" ? Math.max(0, tw - bw) : Math.max(0, tw + gap);
+    if (travel <= 0) return 0;
+    const HOLD = 1.0, PXS = 20;
+    const cycle = HOLD + travel / PXS + pause;
+    const e = ((t % cycle) + cycle) % cycle;
+    if (e < HOLD) return 0;
+    return Math.min(travel, Math.floor((e - HOLD) * PXS));
+  }
   function drawOne(cv, lay, baseFields, ovText, t, destPages) {
     const H = (typeof LayoutEditor !== "undefined" && LayoutEditor.hanover) || null;
     const scale = parseInt(cv.dataset.scale || "3", 10);
@@ -245,7 +267,7 @@ const Preview = (() => {
           const sh = han.height * sc;
           const y0 = el.valign === "middle" ? by + Math.floor((bh - sh) / 2)
             : (el.valign === "bottom" ? by + bh - sh : by);
-          const offx = Math.floor(t * 20) % Math.floor(tw + bw);
+          const offx = scrollOff(tw, bw, el, t);
           const strip = hanStrip(el.invert ? paper : ink);
           const s2 = document.createElement("canvas");
           s2.width = Math.ceil(tw + bw); s2.height = bh;
@@ -260,7 +282,7 @@ const Preview = (() => {
         if (g.textAlign === "center") tx = bx + bw / 2;
         if (g.textAlign === "right") tx = bx + bw - 1;
         if (needScroll) {
-          const offx = Math.floor(t * 20) % Math.max(1, Math.floor(tw + bw));
+          const offx = scrollOff(tw, bw, el, t);
           tx = g.textAlign === "center" ? bx + bw / 2 - offx + (tw + bw) / 2 - tw / 2
             : g.textAlign === "right" ? bx + bw - offx : bx - offx;
         }

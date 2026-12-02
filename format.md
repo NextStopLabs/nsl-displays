@@ -281,6 +281,9 @@ A JSON object of extra named board fields, for example `{"note": "Via Tamworth"}
 | `colour` | Hex RGB |
 | `align` / `valign` | `left` `centre` `right` / `top` `middle` `bottom` |
 | `scroll` | `none`, `always`, `if_too_long` |
+| `scroll_mode` | `through` (default): scrolls fully off with a trailing gap, then the page changes. `snap`: scrolls only until the last character is just visible, holds for `scroll_pause`, then snaps back to the start when the page changes |
+| `scroll_gap` | Integer 0–64 px, default 8. Trailing blank after the text in `through` mode (the visible seam). Ignored by `snap` |
+| `scroll_pause` | Seconds 0–10, default 0.5 (`through`) or 1.5 (`snap`). How long the finished text holds at the end before the page moves on (`snap` holds with the last char visible, then snaps back) |
 | `flash_ms` | 0 = steady, otherwise on/off period in milliseconds |
 | `page` | Legacy, ignored |
 | `pages` | Legacy: used to control which board pages an element showed on. New files store independent layouts per page in `page_elements` |
@@ -292,7 +295,7 @@ A JSON object of extra named board fields, for example `{"note": "Via Tamworth"}
 2. the `is_default` template for that display, else
 3. a built-in **auto-fit** layout (route number on the left, destination text filling the rest).
 
-**Field values at runtime:** `num` = `destinations.num`, or the service `number` when that is `NULL`. `via` and `dest` come from the destination's board page for the active time slot: with per-page times `t1, t2, …` (each page's own `seconds`, else the layout `page_seconds`) the board shows page 1 for `t1` seconds, page 2 for `t2` seconds, then loops (a destination with no `destination_pages` rows behaves as a single board page using its `via`/`dest`). A page holding scrolling text stays up until its scroll finishes, even if that runs past its seconds. There is only one pages system — the board pages. Each board page can have its own layout via `page_elements`: the renderer uses the element list for the active board-page position, falling back to `elements` if no entry exists. Extra fields come from `extra_fields`. During an active override the override text takes the place of the element named in `override.replaces`.
+**Field values at runtime:** `num` = `destinations.num`, or the service `number` when that is `NULL`. `via` and `dest` come from the destination's board page for the active time slot: with per-page times `t1, t2, …` (each page's own `seconds`, else the layout `page_seconds`) the board shows page 1 for `t1` seconds, page 2 for `t2` seconds, then loops (a destination with no `destination_pages` rows behaves as a single board page using its `via`/`dest`). A page holding scrolling text stays up until its scroll finishes, even if that runs past its seconds: hold 1 s + scroll (`tw + scroll_gap` px for `through`, `tw − ww` px for `snap`, at 20 px/s) + `scroll_pause` (default 0.5 s `through`, 1.5 s `snap`). There is only one pages system — the board pages. Each board page can have its own layout via `page_elements`: the renderer uses the element list for the active board-page position, falling back to `elements` if no entry exists. Extra fields come from `extra_fields`. During an active override the override text takes the place of the element named in `override.replaces`.
 
 ---
 
