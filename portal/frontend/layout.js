@@ -98,8 +98,11 @@ const LayoutEditor = (() => {
       if (!gl) continue;
       const cols = gl.slice(1);
       for (let dx = 0; dx < cols.length; dx++) {
-        let b = cols[dx], yy = y0;
-        while (b) { if (b & 1) g.fillRect(cx + dx, yy, 1, 1); yy++; b >>= 1; }
+        // BigInt: server column bitmasks can exceed 32 bits (fonts taller
+        // than 31px). Plain >>=/& would wrap to 32-bit arithmetic shift and
+        // stick at -1 forever, hanging the page in while (b).
+        let b = BigInt(cols[dx] ?? 0), yy = y0;
+        while (b) { if (b & 1n) g.fillRect(cx + dx, yy, 1, 1); yy++; b >>= 1n; }
       }
       cx += gl[0] + sp;
     }
