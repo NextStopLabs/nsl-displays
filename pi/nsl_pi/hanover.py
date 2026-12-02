@@ -168,8 +168,8 @@ def draw_text(img, font: dict, text: str, x: int, y: int, colour="#FFB000", spac
 def render_text(font: dict, text: str, colour="#FFB000", spacing: int = 0):
     """Render to a transparent RGBA strip at 1:1 (caller scales to ``scale``).
 
-    For ``scale == 2`` use :func:`smooth_scale2x` (classic symmetric
-    Scale2x); other scales use crisp NEAREST.
+    For ``scale == 2`` use :func:`smooth_scale2x` (additive-only midway
+    step interpolation, never rounds); other scales use crisp NEAREST.
     """
     from PIL import Image
     w, h = max(1, text_width(font, text, spacing)), max(1, int(font["height"]))
@@ -204,14 +204,19 @@ def _strip_mask_and_ink(img):
 
 
 def smooth_scale2x(img):
-    """2x upscale with classic Scale2x (symmetric add AND remove).
+    """2x upscale with additive-only step interpolation (never rounds).
 
-    Each source pixel becomes a 2x2 block driven by its neighbours
-    B/D/F/H (top/left/right/bottom). At a staircase step the notch gains
-    one bridging subpixel while the protruding corner loses one, so the
-    edge shifts half a pixel and stroke weight stays constant. Binary
-    output (no grey) so ``frame_to_mono`` and the panels are unaffected.
-    Out-of-bounds neighbours read as off.
+    Every source-on pixel still becomes a full 2x2 block - nothing is ever
+    removed, so square corners, bar ends, dots and counters stay exactly
+    as the font designer drew them. A source-off pixel gains a single
+    bridging subpixel only where two perpendicular neighbours form a
+    genuine 1px step: the notch of a staircase on a diagonal or curve.
+    The added pixel sits halfway along the 2-LED riser, turning a chunky
+    2-LED jump into an even staircase. Fills are suppressed wherever the
+    same row continues past the notch (bar meets stem, counters, straight
+    edges), so those stay sharp. Binary output (no grey) so
+    ``frame_to_mono`` and the panels are unaffected. Out-of-bounds
+    neighbours read as off.
     """
     from PIL import Image
     w, h = img.size
@@ -235,22 +240,30 @@ def smooth_scale2x(img):
 
     for yy in range(h):
         for xx in range(w):
+            if on[yy][xx]:
+                c = ink[yy][xx]
+                fill = (c[0], c[1], c[2], 255) if has_alpha else (c[0], c[1], c[2])
+                opx[xx * 2, yy * 2] = fill
+                opx[xx * 2 + 1, yy * 2] = fill
+                opx[xx * 2, yy * 2 + 1] = fill
+                opx[xx * 2 + 1, yy * 2 + 1] = fill
+                continue
+            # Source-off: add one midway pixel per genuine step, never cut.
+            # Each case is suppressed when the same row runs past the notch
+            # (bar, counter, straight edge) - only true steps interpolate.
             b = _on(xx, yy - 1)
             d = _on(xx - 1, yy)
             f = _on(xx + 1, yy)
             hh = _on(xx, yy + 1)
-            # Classic Scale2x: each quadrant takes the diagonal neighbour
-            # when the two edge pixels agree with each other but differ
-            # from the other axis; otherwise it keeps the centre pixel.
-            # E0 takes D, E1 takes F, E2 takes D, E3 takes F.
-            e0 = _val(xx - 1, yy) if (d == b and b != hh and d != f) else _val(xx, yy)
-            e1 = _val(xx + 1, yy) if (b == f and b != hh and d != f) else _val(xx, yy)
-            e2 = _val(xx - 1, yy) if (d == hh and b != hh and d != f) else _val(xx, yy)
-            e3 = _val(xx + 1, yy) if (hh == f and b != hh and d != f) else _val(xx, yy)
-            opx[xx * 2, yy * 2] = e0
-            opx[xx * 2 + 1, yy * 2] = e1
-            opx[xx * 2, yy * 2 + 1] = e2
-            opx[xx * 2 + 1, yy * 2 + 1] = e3
+            # top-left bridges D+B, top-right B+F, bottom-left D+H, bottom-right H+F
+            if d and b and not hh and not f and not _on(xx + 1, yy - 1):
+                opx[xx * 2, yy * 2] = _val(xx - 1, yy)
+            if b and f and not d and not hh and not _on(xx - 1, yy - 1):
+                opx[xx * 2 + 1, yy * 2] = _val(xx + 1, yy)
+            if d and hh and not b and not f and not _on(xx + 1, yy + 1):
+                opx[xx * 2, yy * 2 + 1] = _val(xx - 1, yy)
+            if hh and f and not d and not b and not _on(xx - 1, yy + 1):
+                opx[xx * 2 + 1, yy * 2 + 1] = _val(xx + 1, yy)
     return out
 
 

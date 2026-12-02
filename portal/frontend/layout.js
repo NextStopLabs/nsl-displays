@@ -80,9 +80,9 @@ const LayoutEditor = (() => {
     c1.width = w1; c1.height = h1;
     hanDraw(c1.getContext("2d"), han, text, 0, 0, colour, spacing);
     if (sc <= 1) return c1;
-    // x2 uses classic Scale2x (same as the bus renderer): each step gains
-    // a bridging subpixel on the notch side and loses one on the
-    // protruding side so stroke weight stays constant.
+    // x2 uses additive-only step interpolation (same as the bus
+    // renderer): one midway pixel per genuine staircase step, never
+    // removes ink so square corners stay square.
     if (sc === 2) return scale2xCanvas(c1);
     const c2 = document.createElement("canvas");
     c2.width = w1 * sc; c2.height = h1 * sc;
@@ -124,17 +124,15 @@ const LayoutEditor = (() => {
     };
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
+        if (on(x, y)) continue;
         const b = on(x, y - 1), dd = on(x - 1, y), f = on(x + 1, y), hh = on(x, y + 1);
-        // Classic Scale2x (mirrors the bus renderer): each quadrant takes
-        // the diagonal neighbour when the two edge pixels agree but differ
-        // from the other axis, else it keeps the centre pixel. This both
-        // fills notches and trims protruding corners so stroke weight stays
-        // constant; the seed already equals the centre pixel, so only write
-        // on a rule hit (including clearing to transparent on cuts).
-        if (dd === b && b !== hh && dd !== f) setPx(x * 2, y * 2, inkAt(dd ? x - 1 : x, dd ? y : y - 1));
-        if (b === f && b !== hh && dd !== f) setPx(x * 2 + 1, y * 2, inkAt(f ? x + 1 : x, f ? y : y - 1));
-        if (dd === hh && b !== hh && dd !== f) setPx(x * 2, y * 2 + 1, inkAt(dd ? x - 1 : x, dd ? y : y + 1));
-        if (hh === f && b !== hh && dd !== f) setPx(x * 2 + 1, y * 2 + 1, inkAt(f ? x + 1 : x, f ? y : y + 1));
+        // Additive only, one midway pixel per genuine step. Suppressed
+        // when the same row runs past the notch (bar, counter, straight
+        // edge). Never clears ink, so nothing gets rounded.
+        if (dd && b && !hh && !f && !on(x + 1, y - 1)) setPx(x * 2, y * 2, inkAt(x - 1, y));
+        if (b && f && !dd && !hh && !on(x - 1, y - 1)) setPx(x * 2 + 1, y * 2, inkAt(x + 1, y));
+        if (dd && hh && !b && !f && !on(x + 1, y + 1)) setPx(x * 2, y * 2 + 1, inkAt(x - 1, y));
+        if (hh && f && !dd && !b && !on(x - 1, y + 1)) setPx(x * 2 + 1, y * 2 + 1, inkAt(x + 1, y));
       }
     }
     s2.putImageData(out, 0, 0);
