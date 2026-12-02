@@ -172,8 +172,8 @@ const LayoutEditor = (() => {
     return { schema: 1, width: w, height: h, background: "#000000", page_seconds: 3,
       override: { mode: "replace", replaces: "dest", hide: [] },
       elements: [
-        { type: "field", field: "num", x: 0, y: 0, w: nw, h: h, font: "han-1912B3E1", colour: AMBER,
-          align: "centre", valign: "middle", scroll: "none", flash_ms: 0, page: 1, show_if: "always", scale: 2, spacing: 1, invert: false },
+        { type: "field", field: "num", x: 0, y: 0, w: nw, h: h, font: "han-1912B3E1x2", colour: AMBER,
+          align: "centre", valign: "middle", scroll: "none", flash_ms: 0, page: 1, show_if: "always", scale: 1, spacing: 1, invert: false },
         { type: "field", field: "dest", x: nw, y: 0, w: w - nw, h: dh, font: "han-2423B3E1", colour: AMBER,
           align: "centre", valign: "middle", scroll: "if_too_long", flash_ms: 0, page: 1, show_if: "always", scale: 1, spacing: 1, invert: false },
         { type: "field", field: "via", x: nw, y: dh, w: w - nw, h: h - dh, font: "han-1610N2E1", colour: AMBER,

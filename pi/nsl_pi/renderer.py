@@ -566,11 +566,11 @@ def resolve_layout(con, destination_id: str, display_id: str) -> dict | None:
 
 
 # Fleet auto-fit defaults (operator standard): Hanover bitmap fonts, tracked +1.
-HAN_NUM_FONT = "han-1912B3E1"
+HAN_NUM_FONT = "han-1912B3E1x2"
 HAN_DEST_FONT = "han-2423B3E1"
 HAN_VIA_FONT = "han-1610N2E1"
 HAN_SPACING = 1
-HAN_NUM_SCALE = 2
+HAN_NUM_SCALE = 1
 
 
 def autofit_layout(width: int, height: int) -> dict:
