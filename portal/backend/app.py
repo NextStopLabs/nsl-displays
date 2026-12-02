@@ -2671,6 +2671,27 @@ if os.path.isdir(FRONT):
             def _section_page():
                 return FileResponse(os.path.join(FRONT, "index.html"))
 
+    # Deep links into program/destination views (reloadable/bookmarkable):
+    # /static/<pid>/[/dests[/<code>[/display|stops|pages]]]. {pid:uuid} only
+    # matches program ids, so real static files are never shadowed; exact
+    # section routes above still win. The frontend resolves ids/codes after
+    # login and falls back gracefully.
+    for _pat in (
+        "/static/{pid:uuid}",
+        "/static/{pid:uuid}/dests",
+        "/static/{pid:uuid}/dests/{code}",
+        "/static/{pid:uuid}/dests/{code}/{view}",
+        # Same shapes with a plain id, so short/custom ids keep working.
+        # Safe: 3+ segments can never collide with a real static file.
+        "/static/{pid}/dests",
+        "/static/{pid}/dests/{code}",
+        "/static/{pid}/dests/{code}/{view}",
+    ):
+        for _suffix in ("", "/"):
+            @app.get(_pat + _suffix, include_in_schema=False)
+            def _deep_page():
+                return FileResponse(os.path.join(FRONT, "index.html"))
+
     app.mount("/static", StaticFiles(directory=FRONT, html=True), name="static")
 
     @app.get("/", include_in_schema=False)

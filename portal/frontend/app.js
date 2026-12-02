@@ -327,6 +327,7 @@ async function refreshMe() {
     $("orgsel").innerHTML = S.orgs.map((o) => `<option value="${o.id}"${o.id === S.org ? " selected" : ""}>${esc(o.name)} (${o.role})</option>`).join("");
     showAuth(true);
     await loadAll();
+    if (pendingDeep) { const d = pendingDeep; pendingDeep = null; resolveDeep(d); }
   } catch (e) { showAuth(false); $("auth-err").textContent = "Session expired - sign in again."; }
 }
 function showAuth(on) {
@@ -372,16 +373,35 @@ function sectionFromPath() {
   const last = parts.length ? parts[parts.length - 1] : "";
   return SECTIONS.includes(last) ? last : null;
 }
-function sectionUrl(name) {
-  const dir = location.pathname.replace(/\/[^/]*$/, "/");
-  return dir + name;
+function portalBase() {
+  // Directory serving the index pages, e.g. /static/, /portal/static/,
+  // /cloud/static/. Stays correct behind any proxy prefix.
+  const p = location.pathname;
+  const i = p.indexOf("/static/");
+  if (i >= 0) return p.slice(0, i + 8);
+  return p.replace(/[^/]*$/, "");
+}
+function setURL(path) {
+  // Absolute path under the portal base so links work from any depth.
+  // Same URL -> replace (no history spam on re-resolves); else push.
+  try {
+    const url = portalBase() + path;
+    if (location.pathname.replace(/\/$/, "") === url.replace(/\/$/, "")) history.replaceState({}, "", url);
+    else history.pushState({}, "", url);
+  } catch (e) { /* file:// etc: views still switch */ }
+}
+function setTitle(t) {
+  document.title = t ? `NSL Portal - ${t}` : "NSL Portal";
 }
 function navigate(name, push = true) {
   if (!SECTIONS.includes(name)) name = "programs";
   showSection(name);
-  if (push) { try { history.pushState({ section: name }, "", sectionUrl(name)); } catch (e) { /* file:// etc: section still switches */ } }
+  setTitle(name === "programs" ? "" : name[0].toUpperCase() + name.slice(1));
+  if (push) setURL(name);
   LayoutEditor.stop();
   Preview.stop();
+  const pd = $("progdetail");
+  if (pd) pd.style.display = "none";
   if (name === "remote") refreshUpdateStatus();
   if (name === "pins") loadPins();
 }
@@ -393,10 +413,134 @@ function showSection(name) {
 }
 document.querySelectorAll(".nav-item").forEach((t) => t.addEventListener("click", (e) => {
   e.preventDefault();
+  S.curProg = null; S.curDest = null;
   navigate(t.dataset.section);
 }));
+
+// ---------- deep links: /static/<pid>/[/dests[/<code>[/display|stops|pages]]] ----------
+let pendingDeep = null;
+function parseRoute() {
+  const parts = location.pathname.split("/").filter(Boolean);
+  const si = parts.indexOf("static");
+  const segs = si >= 0 ? parts.slice(si + 1) : parts.slice(1);
+  if (!segs.length) return { kind: "home" };
+  if (SECTIONS.includes(segs[0])) return { kind: "section", section: segs[0] };
+  const link = { kind: "deep", section: "programs", pid: segs[0] || null };
+  if (segs[1] === undefined || segs[1] === "") return link;
+  if (segs[1] !== "dests") return link;
+  link.tab = "destinations";
+  if (segs[2] === undefined || segs[2] === "") return link;
+  link.code = decodeURIComponent(segs[2]);
+  if (segs[3] === undefined || segs[3] === "") return link;
+  if (["display", "stops", "pages"].includes(segs[3])) { link.view = segs[3]; return link; }
+  link.badView = segs[3];
+  return link;
+}
+function findDestByCode(code) {
+  for (const s of (S.curProg.services || []))
+    for (const d of (s.destinations || []))
+      if (String(d.code) === String(code)) return { s, d };
+  return null;
+}
+function flashDestRow(code) {
+  const tr = document.querySelector(`#pd-body tr[data-code="${CSS.escape(String(code))}"]`);
+  if (!tr) return;
+  tr.scrollIntoView({ block: "center" });
+  tr.classList.add("dest-flash");
+  setTimeout(() => tr.classList.remove("dest-flash"), 2200);
+}
+function destURL(pid, code, view) {
+  let u = `${encodeURIComponent(pid)}/dests/${encodeURIComponent(code)}/`;
+  if (view) u += view;
+  return u;
+}
+async function resolveDeep(link) {
+  // Open a program + optional destination view from a deep URL.
+  try {
+    await openProgram(link.pid, { fresh: true });
+  } catch (e) {
+    err(`Program not found (${String(e.message || e)})`);
+    setTitle("");
+    return;
+  }
+  setTitle(S.curProg.name || "");
+  if (!link.code) return;
+  const found = findDestByCode(link.code);
+  if (!found) {
+    err(`Destination ${link.code} is not in this program.`);
+    setTitle(S.curProg.name || "");
+    return;
+  }
+  if (link.badView) {
+    err(`Unknown page "${link.badView}" - this destination has display, stops and pages.`);
+    setTitle(S.curProg.name || "");
+    return;
+  }
+  S.curDest = found.d;
+  setTitle(`${found.d.code} ${found.d.name || ""}`.trim());
+  if (!link.view) {
+    flashDestRow(found.d.code);
+    return;
+  }
+  LayoutEditor.stop();
+  if (link.view === "display") await editLayout(found.d.id, null, null, () => backToDest(found.d.id));
+  else if (link.view === "stops") editStops(found.d.id);
+  else if (link.view === "pages") editPages(found.d.id);
+  setTitle(`${found.d.code} ${found.d.name || ""} - ${link.view}`.trim());
+}
+async function goProgram(pid) {
+  await openProgram(pid, { fresh: true });
+  setURL(`${encodeURIComponent(pid)}/`);
+  setTitle(S.curProg.name || "");
+}
+function goDest(pid, code, view) {
+  // navigate() helper: callers are all async contexts; returns a promise
+  return (async () => {
+    if (!S.curProg || S.curProg.id !== pid || $("progdetail").style.display === "none") {
+      await openProgram(pid, { fresh: true });
+    }
+    LayoutEditor.stop();
+    const found = findDestByCode(code);
+    if (!found) {
+      err(`Destination ${code} is not in this program.`);
+      setTitle(S.curProg.name || "");
+      setURL(`${encodeURIComponent(pid)}/dests/`);
+      return;
+    }
+    S.curDest = found.d;
+    if (!view) {
+      $("pd-edit").innerHTML = "";
+      $("pd-edit").dataset.edit = "";
+      setURL(destURL(pid, code));
+      setTitle(`${found.d.code} ${found.d.name || ""}`.trim());
+      flashDestRow(found.d.code);
+      return;
+    }
+    setURL(destURL(pid, code, view));
+    if (view === "display") await editLayout(found.d.id, null, null, () => backToDest(found.d.id));
+    else if (view === "stops") editStops(found.d.id);
+    else if (view === "pages") editPages(found.d.id);
+    setTitle(`${found.d.code} ${found.d.name || ""} - ${view}`.trim());
+  })();
+}
+function backToDest(did) {
+  // Layout editor Close: land back on the destination's own page.
+  const f = findDest(did);
+  if (S.curProg && f) {
+    setURL(destURL(S.curProg.id, f.d.code));
+    setTitle(`${f.d.code} ${f.d.name || ""}`.trim());
+  }
+}
 window.addEventListener("popstate", () => {
-  navigate(sectionFromPath() || "programs", false);
+  const r = parseRoute();
+  if (r.kind === "section" || r.kind === "home") {
+    S.curProg = null; S.curDest = null;
+    navigate(r.kind === "section" ? r.section : "programs", false);
+    setTitle("");
+    return;
+  }
+  if (!S.token) return; // logged out: boot-time pending link resolves after sign-in
+  resolveDeep(r);
 });
 
 // ---------- programs ----------
@@ -424,7 +568,7 @@ async function loadPrograms() {
 $("progrows").addEventListener("click", async (e) => {
   const b = e.target.closest("button"); if (!b) return;
   try {
-    if (b.dataset.open) return openProgram(b.dataset.open, { fresh: true });
+    if (b.dataset.open) { await goProgram(b.dataset.open); return; }
     if (b.dataset.dup) { await api(`/api/programs/${b.dataset.dup}/duplicate`, { method: "POST" }); return loadPrograms(); }
     if (b.dataset.del && confirm("Delete this program and all its drafts?")) {
       await api(`/api/programs/${b.dataset.del}`, { method: "DELETE" }); return loadPrograms();
@@ -891,7 +1035,7 @@ function renderProgram() {
   });
 
   // ---- close / publish / upload ----
-  $("pd-close").onclick = () => { $("progdetail").style.display = "none"; LayoutEditor.stop(); Preview.stop(); S.curProg = null; };
+  $("pd-close").onclick = () => { S.curProg = null; S.curDest = null; navigate("programs"); };
   $("pd-publish").onclick = async () => {
     try {
       const r = await api(`/api/programs/${p.id}/publish`, { method: "POST", body: { notes: $("pd-notes").value } });
@@ -1160,9 +1304,18 @@ function renderProgram() {
     } catch (ex) { $("mv-err").textContent = String(ex.message || ex); }
   };
   $("pd-body").querySelectorAll("[data-move]").forEach((b) => b.onclick = () => { LayoutEditor.stop(); openMove(b.dataset.move); });
-  $("pd-body").querySelectorAll("[data-stops]").forEach((b) => b.onclick = () => { LayoutEditor.stop(); editStops(b.dataset.stops); });
-  $("pd-body").querySelectorAll("[data-pages]").forEach((b) => b.onclick = () => { LayoutEditor.stop(); editPages(b.dataset.pages); });
-  $("pd-body").querySelectorAll("[data-layout]").forEach((b) => b.onclick = () => editLayout(b.dataset.layout));
+  $("pd-body").querySelectorAll("[data-stops]").forEach((b) => b.onclick = () => {
+    const f = findDest(b.dataset.stops); if (!f || !S.curProg) return;
+    goDest(S.curProg.id, f.d.code, "stops");
+  });
+  $("pd-body").querySelectorAll("[data-pages]").forEach((b) => b.onclick = () => {
+    const f = findDest(b.dataset.pages); if (!f || !S.curProg) return;
+    goDest(S.curProg.id, f.d.code, "pages");
+  });
+  $("pd-body").querySelectorAll("[data-layout]").forEach((b) => b.onclick = () => {
+    const f = findDest(b.dataset.layout); if (!f || !S.curProg) return;
+    goDest(S.curProg.id, f.d.code, "display");
+  });
   $("pd-body").querySelectorAll("[data-svc-save]").forEach((b) => b.onclick = async () => {
     const sid = b.dataset.svcSave;
     const get = (k) => document.querySelector(`[data-svc-audio="${k}"][data-svc="${sid}"]`).value || null;
@@ -1391,7 +1544,7 @@ function editPages(did) {
     } catch (e) { $("page-err").textContent = String(e.message || e); }
   };
 }
-async function editLayout(did, dispId, tab) {
+async function editLayout(did, dispId, tab, onClose) {
   const found = findDest(did); if (!found) return;
   LayoutEditor.stop();
   $("pd-edit").dataset.edit = "";
@@ -1401,6 +1554,7 @@ async function editLayout(did, dispId, tab) {
       [{ via: found.d.via || "", dest: found.d.dest || "" }]),
     displays: S.curProg.displays || [], apiFn: api, errFn: err,
     displayId: dispId || null, tab: tab || 1,
+    onClose: onClose || null,
   });
 }
 
@@ -2674,6 +2828,8 @@ $("btn-logout").addEventListener("click", () => {
 $("orgsel").addEventListener("change", () => {
   S.org = $("orgsel").value; localStorage.setItem("nsl_org", S.org); loadAll();
 });
-showSection(sectionFromPath() || "programs");
+const _bootRoute = parseRoute();
+showSection(_bootRoute.kind === "section" ? _bootRoute.section : "programs");
+if (_bootRoute.kind === "deep") pendingDeep = _bootRoute;
 Tfl.wire();
 refreshMe();

@@ -785,6 +785,7 @@ const LayoutEditor = (() => {
     const preDisp = ctx.displayId || null, preTab = parseInt(ctx.tab, 10) || 1;
     try { extraKeys = Object.keys(JSON.parse(dest.extra_fields || "{}")); } catch (e) { /* ignore */ }
     ed = { did, lay: null, src: "", sel: -1, scale: 3, pscale: 2, tab: 1, hanIds: null,
+           onClose: (ctx && ctx.onClose) || null,
            fields: { num: dest.num || serviceNumber || "", via: dest.via || "", dest: dest.dest || "" },
            pages: (ctx.pages && ctx.pages.length ? ctx.pages :
              [{ via: dest.via || "", dest: dest.dest || "" }]),
@@ -971,7 +972,7 @@ const LayoutEditor = (() => {
     document.getElementById("lay-disp").onchange = doLoad;
     document.getElementById("lay-tableft").onclick = () => moveBoardTab(-1);
     document.getElementById("lay-tabright").onclick = () => moveBoardTab(1);
-    document.getElementById("lay-close").onclick = () => { stop(); mount.innerHTML = ""; };
+    document.getElementById("lay-close").onclick = () => { const cb = ed && ed.onClose; stop(); mount.innerHTML = ""; if (cb) { try { cb(); } catch (e) {} } };
     document.getElementById("lay-autofit").onclick = () => {
       const d = disp(); fitScales();
       ed.lay = autofit(d.width_px, d.height_px); ed.src = "auto-fit starter (unsaved)";

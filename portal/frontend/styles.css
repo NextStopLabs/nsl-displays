@@ -151,6 +151,10 @@ th{background:var(--chrome-d);font-size:12px;font-weight:700;color:var(--ink);bo
 tr:nth-child(even){background:var(--row-alt)}
 tbody tr:hover{background:#E8F0FF}
 tr.sel{background:#cfe0ff}
+@keyframes destflash { 0%,100% { background:transparent; } 25%,75% { background:#ffe9a8; } }
+tr.dest-flash{animation:destflash 2.2s ease}
+[data-theme="dark"] tr.dest-flash{animation-name:destflashdark}
+@keyframes destflashdark { 0%,100% { background:transparent; } 25%,75% { background:#4a3a08; } }
 [data-theme="dark"] tbody tr:hover{background:var(--sel)}
 [data-theme="dark"] tr.sel{background:var(--sel)}
 td.row{display:table-cell;margin:0;white-space:nowrap;vertical-align:middle}
