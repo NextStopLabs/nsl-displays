@@ -125,10 +125,28 @@ const LayoutEditor = (() => {
       for (let x = 0; x < w; x++) {
         if (on(x, y)) continue;
         const b = on(x, y - 1), dd = on(x - 1, y), f = on(x + 1, y), hh = on(x, y + 1);
-        if (dd && b && !hh && !f) setPx(x * 2, y * 2, inkAt(dd ? x - 1 : x, dd ? y : y - 1));
-        if (b && f && !dd && !hh) setPx(x * 2 + 1, y * 2, inkAt(f ? x + 1 : x, f ? y : y - 1));
-        if (dd && hh && !b && !f) setPx(x * 2, y * 2 + 1, inkAt(dd ? x - 1 : x, dd ? y : y + 1));
-        if (hh && f && !dd && !b) setPx(x * 2 + 1, y * 2 + 1, inkAt(f ? x + 1 : x, f ? y : y + 1));
+        // Like the bus renderer: bridge diagonal notches, but keep
+        // bar-meets-stem T-junctions sharp (both edges run straight).
+        if (dd && b && !hh && !f) {
+          const hRun = on(x - 1, y - 1) && on(x + 1, y - 1);
+          const vRun = on(x - 1, y - 1) && on(x - 1, y + 1);
+          if (!(hRun && vRun)) setPx(x * 2, y * 2, inkAt(dd ? x - 1 : x, dd ? y : y - 1));
+        }
+        if (b && f && !dd && !hh) {
+          const hRun = on(x - 1, y - 1) && on(x + 1, y - 1);
+          const vRun = on(x + 1, y - 1) && on(x + 1, y + 1);
+          if (!(hRun && vRun)) setPx(x * 2 + 1, y * 2, inkAt(f ? x + 1 : x, f ? y : y - 1));
+        }
+        if (dd && hh && !b && !f) {
+          const hRun = on(x - 1, y + 1) && on(x + 1, y + 1);
+          const vRun = on(x - 1, y - 1) && on(x - 1, y + 1);
+          if (!(hRun && vRun)) setPx(x * 2, y * 2 + 1, inkAt(dd ? x - 1 : x, dd ? y : y + 1));
+        }
+        if (hh && f && !dd && !b) {
+          const hRun = on(x - 1, y + 1) && on(x + 1, y + 1);
+          const vRun = on(x + 1, y - 1) && on(x + 1, y + 1);
+          if (!(hRun && vRun)) setPx(x * 2 + 1, y * 2 + 1, inkAt(f ? x + 1 : x, f ? y : y + 1));
+        }
       }
     }
     s2.putImageData(out, 0, 0);

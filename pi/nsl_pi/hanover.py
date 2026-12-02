@@ -211,6 +211,14 @@ def smooth_scale2x(img):
     join diagonally. Straight edges stay crisp; diagonals gain one bridging
     pixel per notch so x2 text looks smooth on the LED boards. Binary
     output (no grey) so ``frame_to_mono`` and the panels are unaffected.
+
+    T-junctions (a long horizontal bar meeting a long vertical stem, as in
+    E/F/H) are left sharp: filling those 90-degree inner corners adds a
+    lone pixel that reads as dirt on blocky bitmap fonts. A fill is
+    skipped when *both* edges run straight through the joint (3-in-a-row
+    horizontally through the top/bottom neighbour *and* 3-in-a-row
+    vertically through the left/right neighbour). True diagonal steps
+    only ever extend one side, so they still smooth.
     """
     from PIL import Image
     w, h = img.size
@@ -241,22 +249,37 @@ def smooth_scale2x(img):
                 opx[xx * 2, yy * 2 + 1] = fill
                 opx[xx * 2 + 1, yy * 2 + 1] = fill
                 continue
-            # source-off: fill quadrants that bridge a diagonal joint
+            # source-off: fill quadrants that bridge a diagonal joint,
+            # unless both edges run straight (T-junction inner corner).
             b = _on(xx, yy - 1)
             d = _on(xx - 1, yy)
             f = _on(xx + 1, yy)
             hh = _on(xx, yy + 1)
             e = ink[yy][xx] or (255, 176, 0)
             e = (e[0], e[1], e[2], 255) if has_alpha else (e[0], e[1], e[2])
-            # top-left bridges D+B, top-right B+F, bottom-left D+H, bottom-right H+F
+            # top-left bridges D+B, top-right B+F, bottom-left D+H, bottom-right H+F.
+            # h_run/v_run detect a 3-long straight edge through the joint;
+            # when both run straight it is a bar-meets-stem corner: keep sharp.
             if d and b and not hh and not f:
-                opx[xx * 2, yy * 2] = _ink(xx - 1 if d else xx, yy if d else yy - 1, e)
+                h_run = _on(xx - 1, yy - 1) and _on(xx + 1, yy - 1)
+                v_run = _on(xx - 1, yy - 1) and _on(xx - 1, yy + 1)
+                if not (h_run and v_run):
+                    opx[xx * 2, yy * 2] = _ink(xx - 1 if d else xx, yy if d else yy - 1, e)
             if b and f and not d and not hh:
-                opx[xx * 2 + 1, yy * 2] = _ink(xx + 1 if f else xx, yy if f else yy - 1, e)
+                h_run = _on(xx - 1, yy - 1) and _on(xx + 1, yy - 1)
+                v_run = _on(xx + 1, yy - 1) and _on(xx + 1, yy + 1)
+                if not (h_run and v_run):
+                    opx[xx * 2 + 1, yy * 2] = _ink(xx + 1 if f else xx, yy if f else yy - 1, e)
             if d and hh and not b and not f:
-                opx[xx * 2, yy * 2 + 1] = _ink(xx - 1 if d else xx, yy if d else yy + 1, e)
+                h_run = _on(xx - 1, yy + 1) and _on(xx + 1, yy + 1)
+                v_run = _on(xx - 1, yy - 1) and _on(xx - 1, yy + 1)
+                if not (h_run and v_run):
+                    opx[xx * 2, yy * 2 + 1] = _ink(xx - 1 if d else xx, yy if d else yy + 1, e)
             if hh and f and not d and not b:
-                opx[xx * 2 + 1, yy * 2 + 1] = _ink(xx + 1 if f else xx, yy if f else yy + 1, e)
+                h_run = _on(xx - 1, yy + 1) and _on(xx + 1, yy + 1)
+                v_run = _on(xx + 1, yy - 1) and _on(xx + 1, yy + 1)
+                if not (h_run and v_run):
+                    opx[xx * 2 + 1, yy * 2 + 1] = _ink(xx + 1 if f else xx, yy if f else yy + 1, e)
     return out
 
 
