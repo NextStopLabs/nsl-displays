@@ -41,8 +41,8 @@ class Receiver:
 
     def render(self, snapshot: dict):
         from .renderer import (autofit_layout, board_position_for_slot, combined_slot,
-                               fields_for_page_index, fields_for_slot, page_duration, pick_slot,
-                               render_frame, slot_for_layout)
+                               fields_for_page_index, fields_for_slot, page_duration, page_seconds_at,
+                               pick_slot, render_frame, slot_for_layout)
         import time as _t
         now = _t.time()
         try:
@@ -123,7 +123,8 @@ class Receiver:
                     b = _bpos(pages, i)
                     main_f.append(f)
                     main_b.append(b)
-                    main_d.append(page_duration(layout, f, override, b))
+                    main_d.append(page_duration(layout, f, override, b,
+                                                  page_seconds_at(pages, i)))
             else:
                 main_f.append(dict(base))
                 main_b.append(0)
@@ -135,7 +136,8 @@ class Receiver:
                     b = _bpos(ins_pages, j)
                     ins_f.append(f)
                     ins_b.append(b)
-                    ins_d.append(page_duration(ins_layout0, f, override, b))
+                    ins_d.append(page_duration(ins_layout0, f, override, b,
+                                                 page_seconds_at(ins_pages, j)))
             else:
                 ins_f.append(dict(insert.get("fields", {})))
                 ins_b.append(0)
@@ -169,7 +171,8 @@ class Receiver:
                     fields["via"] = dep_text
                 ordered0 = sorted(pages, key=lambda p: int(p.get("position", 0) or 0))
                 bpos0 = int(ordered0[0].get("position", 0) or 0) if ordered0 else 0
-                dur0 = page_duration(layout, fields, override, bpos0)
+                dur0 = page_duration(layout, fields, override, bpos0,
+                                       page_seconds_at(pages, 0))
                 frame = render_frame(layout, fields, override, now=now, pages=pages,
                                      board_position=bpos0,
                                      page_elapsed=(rnow % dur0) if dur0 > 0 else 0.0)
@@ -184,7 +187,8 @@ class Receiver:
                     b = _bpos(pages, i)
                     fl.append(f)
                     bl.append(b)
-                    dl.append(page_duration(layout, f, override, b))
+                    dl.append(page_duration(layout, f, override, b,
+                                            page_seconds_at(pages, i)))
                 idx, elapsed = pick_slot(dl, rnow)
                 frame = render_frame(layout, fl[idx], override, now=now, pages=pages,
                                      board_position=bl[idx], page_elapsed=elapsed)

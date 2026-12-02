@@ -160,6 +160,16 @@ def validate_connection(con: sqlite3.Connection, check_hash: bool = True) -> Val
             if len(pg["via"] or "") > 200 or len(pg["dest"] or "") > 200:
                 res.errors.append(Issue("page_value", "page via/dest must be <=200 chars",
                                         "destination_pages", pg["id"]))
+            sec = pg["seconds"] if "seconds" in pg.keys() else None
+            if sec is not None:
+                try:
+                    sec_f = float(sec)
+                except (TypeError, ValueError):
+                    sec_f = -1.0
+                if not 0.5 <= sec_f <= 600:
+                    res.errors.append(Issue("bad_page_seconds",
+                                            f"page seconds {sec!r} must be 0.5-600",
+                                            "destination_pages", pg["id"]))
 
     # --- stops: per destination 1..N no gaps, terminus last & single ---
     from collections import defaultdict

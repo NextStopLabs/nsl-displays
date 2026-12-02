@@ -109,22 +109,34 @@ const Preview = (() => {
           align: "centre", valign: "middle", scroll: "if_too_long", flash_ms: 0, page: 1, show_if: "has_text", scale: 1, spacing: 1 } ] };
   }
   // One pages system: the destination's board pages (each with its own
-  // via/dest) rotate every page_seconds. Each board page can have its own
+  // via/dest) rotate with per-page seconds (page's own `seconds`, else the
+  // layout's `page_seconds`). Each board page can have its own
   // layout via `page_elements` keyed by board-page position; missing key
   // falls back to the shared `elements` list.
-  function slotFor(lay, t) {
-    return Math.floor(t / (parseFloat(lay.page_seconds) || 3));
+  function pageSecs(pg, lay) {
+    const v = parseFloat(pg && pg.seconds);
+    return v > 0 ? v : (parseFloat(lay.page_seconds) || 3);
   }
-  function boardPosFor(destPages, slot) {
+  function slotForPages(destPages, lay, t) {
+    const ordered = [...(destPages || [])].sort((a, b) => (a.position || 0) - (b.position || 0));
+    if (!ordered.length) return 0;
+    const durs = ordered.map((pg) => pageSecs(pg, lay));
+    const total = durs.reduce((a, b) => a + b, 0);
+    if (!(total > 0)) return 0;
+    let pos = ((t % total) + total) % total;
+    for (let i = 0; i < durs.length; i++) { if (pos < durs[i]) return i; pos -= durs[i]; }
+    return ordered.length - 1;
+  }
+  function boardPosFor(destPages, idx) {
     if (!destPages || !destPages.length) return 0;
     const ordered = [...destPages].sort((a, b) => (a.position || 0) - (b.position || 0));
-    const pg = ordered[slot % ordered.length];
-    return (pg && pg.position) || ((slot % ordered.length) + 1);
+    const pg = ordered[((idx % ordered.length) + ordered.length) % ordered.length];
+    return (pg && pg.position) || 1;
   }
-  function fieldsForSlot(baseFields, destPages, slot) {
+  function fieldsForSlot(baseFields, destPages, idx) {
     if (!destPages || !destPages.length) return baseFields;
     const ordered = [...destPages].sort((a, b) => (a.position || 0) - (b.position || 0));
-    const pg = ordered[slot % ordered.length];
+    const pg = ordered[((idx % ordered.length) + ordered.length) % ordered.length];
     return Object.assign({}, baseFields, { via: pg.via || "", dest: pg.dest || "" });
   }
   function activeElements(lay, boardPos) {
@@ -141,9 +153,9 @@ const Preview = (() => {
     g.fillRect(0, 0, off.width, off.height);
     const ovActive = !!ovText;
     const ov = lay.override || {};
-    const slot = slotFor(lay, t);
-    const boardPos = boardPosFor(destPages, slot);
-    const fields = fieldsForSlot(baseFields, destPages, slot);
+    const idx = slotForPages(destPages, lay, t);
+    const boardPos = boardPosFor(destPages, idx);
+    const fields = fieldsForSlot(baseFields, destPages, idx);
     const elements = activeElements(lay, boardPos);
     const hide = new Set();
     if (ovActive) {
@@ -1470,11 +1482,12 @@ function editPages(did) {
   const d = found.d;
   const pages = (d.pages && d.pages.length ? d.pages : [{ via: d.via || "", dest: d.dest || "" }]);
   let h = `<h3>Board pages - ${esc(d.name)} (${esc(d.code)})</h3>
-    <p class=hint>Each page gets its own via / dest. The boards cycle P1 → P2 → … every few seconds (page time is set in the layout editor). Use ↑ ↓ to reorder. Each page keeps its own layout when reordered.</p>
-    <table><thead><tr><th>Page</th><th>Via</th><th>Dest board</th><th>Order</th><th></th></tr></thead><tbody id=pagerows>`;
+    <p class=hint>Each page gets its own via / dest. The boards cycle P1 → P2 → … holding each page for its seconds (blank = layout default). Use ↑ ↓ to reorder. Each page keeps its own layout when reordered.</p>
+    <table><thead><tr><th>Page</th><th>Via</th><th>Dest board</th><th>Seconds</th><th>Order</th><th></th></tr></thead><tbody id=pagerows>`;
   const rowHtml = (i, pg) => `<td>P${i + 1}</td>
       <td><input data-f=via value="${esc(pg.via || "")}"></td>
       <td><input data-f=dest value="${esc(pg.dest || "")}"></td>
+      <td><input data-f=seconds type=number min=0.5 max=600 step=0.5 placeholder="auto" style="width:5em" value="${pg.seconds ?? ""}"></td>
       <td style="white-space:nowrap"><button data-up title="Move page up">↑</button><button data-down title="Move page down">↓</button></td>
       <td><button data-delpage class=danger title="Delete page">Remove</button></td>`;
   pages.forEach((pg, i) => {
@@ -1522,14 +1535,22 @@ function editPages(did) {
         await api(`/api/destination-pages/${pgid}`, { method: "DELETE" });
       }
       const order = [];
+      const readSecs = (tr) => {
+        const raw = tr.querySelector("[data-f=seconds]").value.trim();
+        if (raw === "") return null;
+        const v = parseFloat(raw);
+        if (!(v >= 0.5 && v <= 600)) throw new Error(`Seconds must be 0.5-600 or blank (got ${raw || "?"})`);
+        return v;
+      };
       for (const tr of document.querySelectorAll("#pagerows tr")) {
         const via = tr.querySelector("[data-f=via]").value.trim();
         const dest = tr.querySelector("[data-f=dest]").value.trim();
+        const seconds = readSecs(tr);
         if (tr.dataset.pgid) {
-          await api(`/api/destination-pages/${tr.dataset.pgid}`, { method: "PUT", body: { via, dest } });
+          await api(`/api/destination-pages/${tr.dataset.pgid}`, { method: "PUT", body: { via, dest, seconds } });
           order.push(tr.dataset.pgid);
         } else {
-          const r = await api(`/api/destinations/${did}/pages`, { method: "POST", body: { via, dest } });
+          const r = await api(`/api/destinations/${did}/pages`, { method: "POST", body: { via, dest, seconds } });
           tr.dataset.pgid = r.page_id;
           order.push(r.page_id);
         }

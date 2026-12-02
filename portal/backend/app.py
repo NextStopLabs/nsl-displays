@@ -598,8 +598,32 @@ def _check_code_shape(code: str) -> bool:
     return 1 <= len(code) <= 8 and code.isdigit()
 
 
+def _check_page_seconds(v) -> float | None:
+    """Per-board-page display seconds: None (use layout default) or 0.5-600."""
+    if v is None or v == "":
+        return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        raise HTTPException(400, "seconds must be a number 0.5-600 (or empty for default)")
+    if not 0.5 <= f <= 600:
+        raise HTTPException(400, "seconds must be 0.5-600 (or empty for default)")
+    return f
+
+
+def _ensure_pages_seconds_column(con):
+    """Old DBs predate the per-page seconds column - add it lazily."""
+    try:
+        con.execute("SELECT seconds FROM p_destination_pages LIMIT 1")
+    except Exception:
+        try:
+            con.execute("ALTER TABLE p_destination_pages ADD COLUMN seconds REAL")
+        except Exception:
+            pass
+
+
 def _insert_destination_page(con, org: str, pid: str, did: str, position: int,
-                             via: str = "", dest: str = "") -> str:
+                             via: str = "", dest: str = "", seconds: float | None = None) -> str:
     """Insert one board page row; table may be missing on old DBs (created lazily)."""
     try:
         con.execute("SELECT 1 FROM p_destination_pages LIMIT 1")
@@ -608,14 +632,16 @@ def _insert_destination_page(con, org: str, pid: str, did: str, position: int,
             "CREATE TABLE IF NOT EXISTS p_destination_pages ("
             "id TEXT PRIMARY KEY, organisation_id TEXT NOT NULL, program_id TEXT NOT NULL,"
             "destination_id TEXT NOT NULL, position INTEGER NOT NULL, via TEXT DEFAULT '',"
-            "dest TEXT DEFAULT '', UNIQUE (destination_id, position))")
+            "dest TEXT DEFAULT '', seconds REAL DEFAULT NULL, UNIQUE (destination_id, position))")
+    _ensure_pages_seconds_column(con)
     pgid = str(uuid.uuid4())
-    con.execute("INSERT INTO p_destination_pages VALUES (?,?,?,?,?,?,?)",
-                (pgid, org, pid, did, position, via or "", dest or ""))
+    con.execute("INSERT INTO p_destination_pages VALUES (?,?,?,?,?,?,?,?)",
+                (pgid, org, pid, did, position, via or "", dest or "", seconds))
     return pgid
 
 
 def _destination_pages(con, did: str) -> list[dict]:
+    _ensure_pages_seconds_column(con)
     try:
         return [dict(r) for r in con.execute(
             "SELECT * FROM p_destination_pages WHERE destination_id=? ORDER BY position", (did,))]
@@ -659,7 +685,8 @@ def add_destination(sid: str, body: dict, u: dict = Depends(current_user)):
     _insert_destination_page(con, s["organisation_id"], s["program_id"], did, 1, via, dest_text)
     for i, pg in enumerate(extra_pages, 2):
         _insert_destination_page(con, s["organisation_id"], s["program_id"], did, i,
-                                 (pg or {}).get("via", ""), (pg or {}).get("dest", ""))
+                                 (pg or {}).get("via", ""), (pg or {}).get("dest", ""),
+                                 _check_page_seconds((pg or {}).get("seconds")))
     con.execute("UPDATE programs SET updated_at=?, updated_by=? WHERE id=?", (_utcnow(), u["id"], s["program_id"]))
     con.commit()
     return {"destination_id": did}
@@ -722,7 +749,8 @@ def add_destination_page(did: str, body: dict, u: dict = Depends(current_user)):
                                  d["via"] or "", d["dest"] or "")
         pages = _destination_pages(con, did)
     pgid = _insert_destination_page(con, d["organisation_id"], d["program_id"], did, len(pages) + 1,
-                                    body.get("via", ""), body.get("dest", ""))
+                                    body.get("via", ""), body.get("dest", ""),
+                                    _check_page_seconds(body.get("seconds")))
     con.execute("UPDATE programs SET updated_at=?, updated_by=? WHERE id=?", (_utcnow(), u["id"], d["program_id"]))
     con.commit()
     return {"page_id": pgid, "position": len(pages) + 1}
@@ -735,11 +763,14 @@ def update_destination_page(pgid: str, body: dict, u: dict = Depends(current_use
     if not pg:
         raise HTTPException(404, "no page")
     require_role(u["id"], pg["organisation_id"], "owner", "editor")
+    _ensure_pages_seconds_column(con)
     via = body.get("via", pg["via"])
     dest_text = body.get("dest", pg["dest"])
     if len(via or "") > 200 or len(dest_text or "") > 200:
         raise HTTPException(400, "via/dest must be 200 characters or fewer")
-    con.execute("UPDATE p_destination_pages SET via=?, dest=? WHERE id=?", (via or "", dest_text or "", pgid))
+    seconds = _check_page_seconds(body.get("seconds", pg["seconds"] if "seconds" in pg.keys() else None))
+    con.execute("UPDATE p_destination_pages SET via=?, dest=?, seconds=? WHERE id=?",
+                (via or "", dest_text or "", seconds, pgid))
     if pg["position"] == 1:
         con.execute("UPDATE p_destinations SET via=?, dest=? WHERE id=?",
                     (via or "", dest_text or "", pg["destination_id"]))
@@ -1360,7 +1391,7 @@ def _build_nslprog(pid: str, version: int, created_by: str) -> tuple[str, dict]:
                 page_rows = []
             for pg in page_rows:
                 b.add_destination_page(d["id"], pg["position"], pg["via"] or "", pg["dest"] or "",
-                                       id=pg["id"])
+                                       id=pg["id"], seconds=dict(pg).get("seconds"))
             for st in con.execute("SELECT * FROM p_stops WHERE destination_id=? ORDER BY position", (d["id"],)):
                 b.add_stop(d["id"], st["position"], st["name"], st["audio"], st["board_text"],
                            st["board_override"], bool(st["is_terminus"]), crs=st["crs"] if "crs" in st.keys() else "",
@@ -3037,6 +3068,7 @@ def duplicate_program(pid: str, u: dict = Depends(current_user)):
     require_role(u["id"], org, "owner", "editor")
     import copy
     con = db()
+    _ensure_pages_seconds_column(con)
     src = con.execute("SELECT * FROM programs WHERE id=?", (pid,)).fetchone()
     nid = str(uuid.uuid4())
     now = _utcnow()
@@ -3070,7 +3102,10 @@ def duplicate_program(pid: str, u: dict = Depends(current_user)):
         for r in con.execute("SELECT * FROM p_destination_pages WHERE program_id=?", (pid,)):
             d = dict(r); o = d["id"]; d["id"] = str(uuid.uuid4()); d["program_id"] = nid
             d["destination_id"] = idmap.get(d["destination_id"], d["destination_id"])
-            con.execute("INSERT INTO p_destination_pages VALUES (?,?,?,?,?,?,?)", list(d.values()))
+            con.execute("INSERT INTO p_destination_pages (id, organisation_id, program_id,"
+                        " destination_id, position, via, dest, seconds) VALUES (?,?,?,?,?,?,?,?)",
+                        (d["id"], d["organisation_id"], d["program_id"], d["destination_id"],
+                         d["position"], d.get("via", ""), d.get("dest", ""), d.get("seconds")))
     except Exception:
         pass
     for table, n in (("p_stops", 11), ("p_layouts", 6), ("p_templates", 6), ("p_presets", 5), ("p_gpio_rules", 17)):
@@ -4066,6 +4101,7 @@ def import_pack_route(u: dict = Depends(current_user), file: UploadFile = File(.
     con = db()
     nid = str(uuid.uuid4())
     now = _utcnow()
+    _ensure_pages_seconds_column(con)
     con.execute("INSERT INTO programs VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (nid, organisation_id, meta.get("program_name", "imported"),
                  int(meta.get("px_width", 240)), "", 0, 0, now, now, u["id"]))
@@ -4102,9 +4138,10 @@ def import_pack_route(u: dict = Depends(current_user), file: UploadFile = File(.
                             (d["id"], organisation_id, nid, d["service_id"], d["code"], d["name"], d["position"],
                              d["num"], d["via"], d["dest"], d["extra_fields"]))
             elif t == "destination_pages":
-                con.execute("INSERT INTO p_destination_pages VALUES (?,?,?,?,?,?,?)",
+                con.execute("INSERT INTO p_destination_pages (id, organisation_id, program_id,"
+                            " destination_id, position, via, dest, seconds) VALUES (?,?,?,?,?,?,?,?)",
                             (d["id"], organisation_id, nid, d["destination_id"], d["position"],
-                             d.get("via", ""), d.get("dest", "")))
+                             d.get("via", ""), d.get("dest", ""), d.get("seconds")))
             elif t == "stops":
                 con.execute("INSERT INTO p_stops VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                             (d["id"], organisation_id, nid, d["destination_id"], d["position"], d["name"],

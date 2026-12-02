@@ -831,7 +831,7 @@ const LayoutEditor = (() => {
             <div class=hint>Click an element to select it. Order sets paint order - later elements draw on top.</div>
           </div>
           <div class=group><div class=grouptitle>Board rotation</div>
-            <div class=hint>The destination's board pages (via/dest per page, set in the Destinations tab) rotate on the boards every few seconds. Pick a board tab to arrange that page's layout - each page can look different. New elements land on the selected tab. Use ◀ ▶ to reorder the pages.</div>
+            <div class=hint>The destination's board pages (via/dest per page, set in the Destinations tab) rotate on the boards, each holding for its own page time. Pick a board tab to arrange that page's layout - each page can look different. New elements land on the selected tab. Use ◀ ▶ to reorder the pages.</div>
             <div id=lay-boardtabs class=page-list></div>
             <div class=row id=lay-tabmove style="margin-top:6px">
               <button id=lay-tableft title="Move this board page earlier">◀</button>
@@ -839,8 +839,9 @@ const LayoutEditor = (() => {
               <span class=hint>Reorder pages</span>
             </div>
             <div class=row>
-              <div style="flex:0 0 80px"><label>Seconds</label><input id=lay-seconds class=page-seconds type=number min=1 step=1 value=3></div>
+              <div style="flex:0 0 110px"><label>Default seconds</label><input id=lay-seconds class=page-seconds type=number min=1 step=1 value=3></div>
             </div>
+            <div class=hint>Used when a board page has no per-page time (Destinations → Pages → Seconds).</div>
             <div class="row" id=lay-copy-row style="display:none;margin-top:8px">
               <div class=col>
                 <label>Copy page layout</label>

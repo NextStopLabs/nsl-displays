@@ -135,3 +135,28 @@ def test_image_tint():
     assert not any(px[:3] == (0, 0, 255) for px in tinted.getdata())
     # raw image should still contain blue pixels
     assert any(px[:3] == (0, 0, 255) for px in raw.getdata())
+
+
+def test_per_page_seconds_drive_duration():
+    """Board pages can each hold for their own seconds (page 1: 3s, page 2: 1s)."""
+    from pi.nsl_pi.renderer import page_duration, page_seconds_at, pick_slot
+    lay = {"page_seconds": 3}
+    fields = {"num": "", "via": "V", "dest": "D"}
+    assert page_seconds_at([{"position": 2, "seconds": 1}, {"position": 1, "seconds": None}], 0) is None
+    assert page_seconds_at([{"position": 2, "seconds": 1}, {"position": 1, "seconds": 3}], 1) == 1.0
+    assert page_seconds_at([{'position': 1, 'seconds': 'x'}], 0) is None
+    assert page_seconds_at([], 0) is None
+    # page base floor from the page, falling back to the layout default
+    assert page_duration(lay, fields, "", 1, 1.0) == 1.0
+    assert page_duration(lay, fields, "", 1) == 3.0
+    assert page_duration(lay, fields, "", 1, None) == 3.0
+    # variable rotation: 3 s on page 1, 1 s on page 2
+    pages = [{"position": 1, "seconds": 3}, {"position": 2, "seconds": 1}]
+    durs = [page_duration(lay, fields, "", i + 1, page_seconds_at(pages, i)) for i in range(2)]
+    assert durs == [3.0, 1.0]
+    assert [pick_slot(durs, t)[0] for t in (0.0, 2.9, 3.0, 3.9, 4.0)] == [0, 0, 1, 1, 0]
+    # scrolling text still extends a short page until its scroll finishes
+    from pi.nsl_pi.renderer import autofit_layout
+    grid = dict(autofit_layout(240, 40))
+    long_fields = {"num": "", "via": "V", "dest": "D" * 60}
+    assert page_duration(grid, long_fields, "", 2, 1.0) > 1.0

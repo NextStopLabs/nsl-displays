@@ -75,6 +75,7 @@ CREATE TABLE IF NOT EXISTS p_stops (
 CREATE TABLE IF NOT EXISTS p_destination_pages (
   id TEXT PRIMARY KEY, organisation_id TEXT NOT NULL, program_id TEXT NOT NULL,
   destination_id TEXT NOT NULL, position INTEGER NOT NULL, via TEXT DEFAULT '', dest TEXT DEFAULT '',
+  seconds REAL DEFAULT NULL,
   UNIQUE (destination_id, position));
 CREATE TABLE IF NOT EXISTS p_layouts (
   id TEXT PRIMARY KEY, organisation_id TEXT NOT NULL, program_id TEXT NOT NULL,

@@ -67,6 +67,7 @@ CREATE TABLE destination_pages (
   position       INTEGER NOT NULL CHECK (position >= 1),
   via            TEXT NOT NULL DEFAULT '',
   dest           TEXT NOT NULL DEFAULT '',
+  seconds        REAL DEFAULT NULL,
   UNIQUE (destination_id, position)
 );
 

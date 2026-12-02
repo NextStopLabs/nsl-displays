@@ -56,7 +56,8 @@ def test_set_rail_window_and_snapshot(tmp_path):
     assert snap["rail"]["to_name"] == "Burton New Street"
     # via carries every station in between as one scrolling line
     assert snap["rail"]["calling"] == ["Branston Road"]
-    assert snap["pages"] == [{"position": 1, "via": "Branston Road", "dest": "Burton New Street"}]
+    assert snap["pages"] == [{"position": 1, "via": "Branston Road", "dest": "Burton New Street",
+                                    "seconds": None}]
     assert snap["fields"]["via"] == "Branston Road"
     assert snap["fields"]["dest"] == "Burton New Street"
 
@@ -124,7 +125,8 @@ def test_rail_set_clears_departure_lock(tmp_path):
     c.set_rail(stops[0]["id"], stops[2]["id"], source="test")
     snap = c.display_snapshot()
     assert not snap["departure"]["active"]
-    assert snap["pages"] == [{"position": 1, "via": "Branston Road", "dest": "Burton New Street"}]
+    assert snap["pages"] == [{"position": 1, "via": "Branston Road", "dest": "Burton New Street",
+                                    "seconds": None}]
     assert snap["fields"]["via"] == "Branston Road"
 
 
@@ -135,17 +137,19 @@ def test_rail_keeps_later_destination_pages_in_loop(tmp_path):
     c, stops = _core(tmp_path)
     st = c.state()
     pc = sqlite3.connect(c._prog_path(st["program_id"], st["program_version"]))
-    pc.execute("INSERT INTO destination_pages VALUES (?,?,?,?,?)",
-               ("pg1", st["destination_id"], 1, "SHOULD NOT SHOW", "SHOULD NOT SHOW"))
-    pc.execute("INSERT INTO destination_pages VALUES (?,?,?,?,?)",
-               ("pg2", st["destination_id"], 2, "LOGO PAGE", "LOGO PAGE"))
+    pc.execute("INSERT INTO destination_pages (id, destination_id, position, via, dest, seconds)"
+               " VALUES (?,?,?,?,?,?)",
+               ("pg1", st["destination_id"], 1, "SHOULD NOT SHOW", "SHOULD NOT SHOW", None))
+    pc.execute("INSERT INTO destination_pages (id, destination_id, position, via, dest, seconds)"
+               " VALUES (?,?,?,?,?,?)",
+               ("pg2", st["destination_id"], 2, "LOGO PAGE", "LOGO PAGE", None))
     pc.commit()
     pc.close()
     c.set_rail(stops[0]["id"], stops[2]["id"], source="test")
     snap = c.display_snapshot()
     assert snap["pages"] == [
-        {"position": 1, "via": "Branston Road", "dest": "Burton New Street"},
-        {"position": 2, "via": "LOGO PAGE", "dest": "LOGO PAGE"},
+        {"position": 1, "via": "Branston Road", "dest": "Burton New Street", "seconds": None},
+        {"position": 2, "via": "LOGO PAGE", "dest": "LOGO PAGE", "seconds": None},
     ]
     assert snap["fields"]["via"] == "Branston Road"
     assert snap["fields"]["dest"] == "Burton New Street"
@@ -195,7 +199,7 @@ def test_rail_via_joins_all_middles_into_scrolling_line(tmp_path):
     assert snap["fields"]["via"] == "Milton Keynes Central, Stoke-on-Trent, Macclesfield"
     assert snap["fields"]["dest"] == "Stockport"
     assert snap["pages"] == [{"position": 1, "via": "Milton Keynes Central, Stoke-on-Trent, Macclesfield",
-                              "dest": "Stockport"}]
+                              "dest": "Stockport", "seconds": None}]
     # long enough to scroll rather than sit static on one station
     assert page_scroll_need(autofit_layout(240, 40), snap["fields"], "", 1) > 0
 
@@ -306,7 +310,8 @@ def test_rail_snapshot_carries_crs(tmp_path):
     snap = c.display_snapshot()
     assert snap["rail"]["from_crs"] == "SOT" and snap["rail"]["to_crs"] == "MAN"
     # Euston -> Stoke shape: via steps origin + middles, dest is the terminus
-    assert snap["pages"] == [{"position": 1, "via": "Stockport", "dest": "Manchester Piccadilly"}]
+    assert snap["pages"] == [{"position": 1, "via": "Stockport", "dest": "Manchester Piccadilly",
+                                    "seconds": None}]
     assert snap["fields"]["via"] == "Stockport"
     assert snap["fields"]["dest"] == "Manchester Piccadilly"
 

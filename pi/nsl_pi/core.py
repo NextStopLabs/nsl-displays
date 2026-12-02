@@ -25,6 +25,21 @@ ACTIONS = {
 }
 
 
+def _destination_pages(pc, dest_id: str) -> list[dict]:
+    """Board pages for one destination, including per-page ``seconds``.
+
+    Tolerates program bundles built before the seconds column existed.
+    """
+    for cols in ("position, via, dest, seconds", "position, via, dest"):
+        try:
+            return [dict(r) for r in pc.execute(
+                f"SELECT {cols} FROM destination_pages WHERE destination_id=? ORDER BY position",
+                (dest_id,))]
+        except Exception:
+            continue
+    return []
+
+
 def _ensure_insert_column(con: sqlite3.Connection):
     """Migration for controller.db files created before insert support."""
     try:
@@ -1088,12 +1103,7 @@ class Core:
             svc = dict(svc) if svc else None
             from .renderer import resolve_fields
             fields = resolve_fields(dest, svc["number"] if svc else "")
-            try:
-                pages = [dict(r) for r in pc.execute(
-                    "SELECT position, via, dest FROM destination_pages WHERE destination_id=? ORDER BY position",
-                    (dest["id"],))]
-            except Exception:
-                pages = []
+            pages = _destination_pages(pc, dest["id"])
             layouts = {}
             names = {r["id"]: r["name"] for r in pc.execute("SELECT id, name FROM displays")}
             for lr in pc.execute("SELECT display_id, layout FROM layouts WHERE destination_id=?", (dest["id"],)):
@@ -1142,12 +1152,7 @@ class Core:
         svc = dict(svc) if svc else None
         from .renderer import resolve_fields
         fields = resolve_fields(dest, svc["number"] if svc else "")
-        try:
-            pages = [dict(r) for r in pc.execute(
-                "SELECT position, via, dest FROM destination_pages WHERE destination_id=? ORDER BY position",
-                (dest["id"],))]
-        except Exception:
-            pages = []
+        pages = _destination_pages(pc, dest["id"])
         layouts: dict = {}
         try:
             for lr in pc.execute("SELECT display_id, layout FROM layouts WHERE destination_id=?", (dest["id"],)):
@@ -1191,12 +1196,7 @@ class Core:
                             "departure": departure, "rotation_epoch": st.get("rotation_started_at")}
                 from .renderer import resolve_fields
                 fields = resolve_fields(dict(dest), svc["number"] if svc else "")
-                try:
-                    pages = [dict(r) for r in pc.execute(
-                        "SELECT position, via, dest FROM destination_pages WHERE destination_id=? ORDER BY position",
-                        (dest["id"],))]
-                except Exception:
-                    pages = []
+                pages = _destination_pages(pc, dest["id"])
                 if stop:
                     fields["__stop_name"] = stop["name"]
                     fields["__board_text"] = stop["board_text"] or stop["name"]
@@ -1235,11 +1235,9 @@ class Core:
                     # The destination's own pages after the first stay in
                     # the loop behind it - e.g. a page 2 with the train
                     # company logo keeps showing after the rail page.
-                    pages = [{"position": 1, "via": fields["via"], "dest": tname}]
+                    pages = [{"position": 1, "via": fields["via"], "dest": tname, "seconds": None}]
                     try:
-                        own = list(pc.execute(
-                            "SELECT position, via, dest FROM destination_pages WHERE destination_id=? ORDER BY position",
-                            (st["destination_id"],)))
+                        own = _destination_pages(pc, st["destination_id"])
                     except Exception:
                         own = []
                     for pg in own:
@@ -1250,7 +1248,8 @@ class Core:
                         if pos <= 1:
                             continue
                         pages.append({"position": pos, "via": pg["via"] or "",
-                                      "dest": pg["dest"] or ""})
+                                    "dest": pg["dest"] or "",
+                                    "seconds": pg.get("seconds")})
                     rail = {"from_stop_id": fstop["id"], "to_stop_id": tstop["id"],
                             "from_name": fname, "to_name": tname,
                             "from_crs": fstop.get("crs") or "", "to_crs": tstop.get("crs") or "",

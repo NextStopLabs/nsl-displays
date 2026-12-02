@@ -93,10 +93,12 @@ class ProgramBuilder:
         return did
 
     def add_destination_page(self, destination_id: str, position: int, via: str = "",
-                             dest: str = "", id: str | None = None) -> str:
+                             dest: str = "", id: str | None = None,
+                             seconds: float | None = None) -> str:
         pid = id or new_uuid()
         self.destination_pages.append({"id": pid, "destination_id": destination_id,
-                                       "position": position, "via": via or "", "dest": dest or ""})
+                                       "position": position, "via": via or "", "dest": dest or "",
+                                       "seconds": seconds})
         return pid
 
     def add_stop(self, destination_id: str, position: int, name: str,
@@ -207,8 +209,9 @@ class ProgramBuilder:
                             (d["id"], d["service_id"], d["code"], d["name"], d["position"],
                              d["num"], d["via"], d["dest"], d["extra_fields"]))
             for pg in self.destination_pages:
-                con.execute("INSERT INTO destination_pages VALUES (?,?,?,?,?)",
-                            (pg["id"], pg["destination_id"], pg["position"], pg["via"], pg["dest"]))
+                con.execute("INSERT INTO destination_pages VALUES (?,?,?,?,?,?)",
+                            (pg["id"], pg["destination_id"], pg["position"], pg["via"], pg["dest"],
+                             pg.get("seconds")))
             for st in self.stops:
                 con.execute("INSERT INTO stops VALUES (?,?,?,?,?,?,?,?,?)",
                             (st["id"], st["destination_id"], st["position"], st["name"], st["audio"],

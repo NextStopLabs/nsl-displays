@@ -84,7 +84,7 @@ def _render_board_frame(out, w, h, fields, pages, destination, service, layouts,
     """
     import json as _j
     from .renderer import (autofit_layout, fields_for_page_index,
-                           page_duration, pick_slot, render_frame)
+                           page_duration, page_seconds_at, pick_slot, render_frame)
     layout = None
     prog_display = out.get("program_display") or ""
     # layouts keyed by display NAME (front/side/rear); fallback to default
@@ -140,7 +140,8 @@ def _render_board_frame(out, w, h, fields, pages, destination, service, layouts,
                         break
             if layout_d is None:
                 layout_d = autofit_layout(w, h)
-            dur = page_duration(layout_d, page_fields, override, bpos)
+            dur = page_duration(layout_d, page_fields, override, bpos,
+                                  page_seconds_at(pages, 0))
             elapsed = rnow % dur if dur > 0 else 0.0
             return render_frame(layout_d, page_fields, override,
                                 now=now, pages=pages, board_position=bpos,
@@ -184,7 +185,8 @@ def _render_board_frame(out, w, h, fields, pages, destination, service, layouts,
                 bp = _page_position(pages, i)
                 main_fields_list.append(pf)
                 main_bpos_list.append(bp)
-                main_durs.append(page_duration(layout, pf, override, bp))
+                main_durs.append(page_duration(layout, pf, override, bp,
+                                                  page_seconds_at(pages, i)))
         else:
             main_fields_list.append(dict(fields))
             main_bpos_list.append(0)
@@ -198,7 +200,8 @@ def _render_board_frame(out, w, h, fields, pages, destination, service, layouts,
                 bp = _page_position(ins_pages, j)
                 ins_fields_list.append(pf)
                 ins_bpos_list.append(bp)
-                ins_durs.append(page_duration(ins_layout0, pf, override, bp))
+                ins_durs.append(page_duration(ins_layout0, pf, override, bp,
+                                                 page_seconds_at(ins_pages, j)))
         else:
             ins_fields_list.append(dict(insert.get("fields", {})))
             ins_bpos_list.append(0)
@@ -236,7 +239,8 @@ def _render_board_frame(out, w, h, fields, pages, destination, service, layouts,
             bp = _page_position(pages, i)
             fields_list.append(pf)
             bpos_list.append(bp)
-            durs.append(page_duration(layout, pf, override, bp))
+            durs.append(page_duration(layout, pf, override, bp,
+                                       page_seconds_at(pages, i)))
         idx, elapsed = pick_slot(durs, rnow)
         return render_frame(layout, fields_list[idx], override,
                             now=now, pages=pages,
@@ -386,8 +390,8 @@ class DisplayDriver:
         frames at the same origin, i.e. garbled flickering text.
         """
         from .renderer import (autofit_layout, board_position_for_slot, combined_slot,
-                               fields_for_page_index, fields_for_slot, page_duration, pick_slot,
-                               render_frame, slot_for_layout)
+                               fields_for_page_index, fields_for_slot, page_duration, page_seconds_at,
+                               pick_slot, render_frame, slot_for_layout)
         import json as _j
         import time as _t
         import time as _t

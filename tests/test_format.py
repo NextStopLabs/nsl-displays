@@ -169,3 +169,47 @@ def test_rescale_layout_moves_elements_inside():
     before = json.dumps(lj, sort_keys=True)
     rescale_layout(lj, 120, 32)
     assert json.dumps(lj, sort_keys=True) == before
+
+
+def test_page_seconds_build_and_validate(tmp_path):
+    """Per-page seconds ride along in the bundle; out-of-range values fail validation."""
+    from nslprog import ProgramBuilder
+    from nslprog import validate_file
+    b = ProgramBuilder(program_name="t")
+    b.add_display("front", 240, 40, 0)
+    s = b.add_service("1", position=0)
+    d = b.add_destination(s, "00000001", "A", dest="A", position=0)
+    b.add_stop(d, 1, "Only", is_terminus=True)
+    b.add_destination_page(d, 1, via="", dest="A")
+    b.add_destination_page(d, 2, via="", dest="B", seconds=1)
+    p = str(tmp_path / "secs.nslprog")
+    b.build(p, 1)
+    assert validate_file(p).ok
+    import sqlite3
+    con = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
+    got = [r[0] for r in con.execute("SELECT seconds FROM destination_pages ORDER BY position")]
+    con.close()
+    assert got == [None, 1.0], got
+    b2 = ProgramBuilder(program_name="t")
+    b2.add_display("front", 240, 40, 0)
+    s2 = b2.add_service("1", position=0)
+    d2 = b2.add_destination(s2, "00000001", "A", dest="A", position=0)
+    b2.add_stop(d2, 1, "Only", is_terminus=True)
+    b2.add_destination_page(d2, 1, via="", dest="A", seconds=0.1)
+    try:
+        b2.build(str(tmp_path / "badsecs.nslprog"), 1)
+    except ValueError as e:
+        assert "seconds" in str(e).lower()
+    else:
+        raise AssertionError("out-of-range page seconds should block publish")
+    # validate_file flags it too on a hand-edited bundle
+    import shutil
+    import sqlite3
+    p3 = str(tmp_path / "edited.nslprog")
+    shutil.copy(p, p3)
+    con = sqlite3.connect(p3)
+    con.execute("UPDATE destination_pages SET seconds=999 WHERE position=2")
+    con.commit()
+    con.close()
+    res = validate_file(p3)
+    assert not res.ok and any("page_seconds" in e.code for e in res.errors), [e.code for e in res.errors]

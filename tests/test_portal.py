@@ -482,3 +482,58 @@ def test_release_upload_and_device_download(tmp_path, monkeypatch):
     assert st["latest_version"] == "2.0.0"
     assert st["can_update"] is False  # bus never heartbeated, so offline
     assert st["up_to_date"] is False
+
+
+def _prog_with_dest(c, H, org):
+    r = c.post("/api/programs", json={"organisation_id": org, "name": "P"}, headers=H)
+    pid = r.json()["program_id"]
+    r = c.post(f"/api/programs/{pid}/services", json={"number": "5", "name": "s"}, headers=H)
+    sid = r.json()["service_id"]
+    r = c.post(f"/api/services/{sid}/destinations",
+               json={"code": "00000005", "name": "D", "via": "V", "dest": "D"}, headers=H)
+    return pid, r.json()["destination_id"]
+
+
+def _pages_of(c, pid, did, H):
+    prog = c.get(f"/api/programs/{pid}", headers=H).json()
+    for s in prog["services"]:
+        for d in s["destinations"]:
+            if d["id"] == did:
+                return d["pages"]
+    raise AssertionError("destination missing from program")
+
+
+def test_board_page_seconds_crud(tmp_path, monkeypatch):
+    c = _client(tmp_path, monkeypatch)
+    r = c.post("/api/auth/signup", data={"email": "s@x.com", "password": "secret123", "name": "S"})
+    tok, org = r.json()["token"], r.json()["organisation_id"]
+    H = {"Authorization": f"Bearer {tok}"}
+    pid, did = _prog_with_dest(c, H, org)
+    # page 1 exists by default, without seconds
+    assert _pages_of(c, pid, did, H)[0]["seconds"] is None
+    # add page 2 with 1 second
+    r = c.post(f"/api/destinations/{did}/pages",
+               json={"via": "V2", "dest": "D2", "seconds": 1}, headers=H)
+    assert r.status_code == 200, r.text
+    pg2 = r.json()["page_id"]
+    pages = _pages_of(c, pid, did, H)
+    assert [p["seconds"] for p in pages] == [None, 1.0]
+    # update to 3 seconds
+    r = c.put(f"/api/destination-pages/{pg2}", json={"seconds": 3}, headers=H)
+    assert r.status_code == 200, r.text
+    assert _pages_of(c, pid, did, H)[1]["seconds"] == 3.0
+    # clear back to default
+    r = c.put(f"/api/destination-pages/{pg2}", json={"seconds": None}, headers=H)
+    assert r.status_code == 200, r.text
+    assert _pages_of(c, pid, did, H)[1]["seconds"] is None
+    # invalid values rejected
+    for bad in (0, -2, 0.4, 601, "abc", [1]):
+        r = c.put(f"/api/destination-pages/{pg2}", json={"seconds": bad}, headers=H)
+        assert r.status_code == 400, (bad, r.text)
+    r = c.post(f"/api/destinations/{did}/pages",
+               json={"via": "V3", "dest": "D3", "seconds": 0}, headers=H)
+    assert r.status_code == 400, r.text
+    # publish keeps the per-page seconds in the bundle
+    r = c.post(f"/api/programs/{pid}/publish", json={"notes": "v1"}, headers=H)
+    assert r.status_code == 200, r.text
+    assert r.json()["version"] == 1

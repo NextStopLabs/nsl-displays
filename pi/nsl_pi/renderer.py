@@ -161,6 +161,26 @@ def page_seconds_of(layout: dict | None) -> float:
         return 3.0
 
 
+def page_seconds_at(pages: list[dict] | None, idx: int) -> float | None:
+    """Per-board-page seconds for rotation slot ``idx`` (ordered by position).
+
+    Returns the page's own ``seconds`` when set (> 0), else None meaning
+    the caller should fall back to the layout default. Never raises.
+    """
+    ordered = _ordered_pages(pages or [])
+    if not ordered:
+        return None
+    try:
+        v = ordered[int(idx or 0) % len(ordered)].get("seconds")
+    except (TypeError, ValueError, AttributeError):
+        return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if f > 0 else None
+
+
 def scroll_offset_for_width(tw: int, page_elapsed: float | None) -> int:
     """Pixel offset into a scrolling strip for time since page entry."""
     try:
@@ -280,12 +300,18 @@ def page_scroll_need(layout: dict, fields: dict, override_text: str,
 
 
 def page_duration(layout: dict, fields: dict, override_text: str = "",
-                  board_position: int | None = None) -> float:
-    """Seconds a board page stays up: `page_seconds` floor, extended until
-    any scrolling text on it finishes (hold + scroll + end-hold)."""
+                  board_position: int | None = None, page_seconds: float | None = None) -> float:
+    """Seconds a board page stays up: per-page `page_seconds` (else the
+    layout `page_seconds` floor), extended until any scrolling text on it
+    finishes (hold + scroll + end-hold)."""
     base = page_seconds_of(layout)
     if base <= 0:
         base = 3.0
+    try:
+        if page_seconds is not None and float(page_seconds) > 0:
+            base = float(page_seconds)
+    except (TypeError, ValueError):
+        pass
     need = page_scroll_need(layout, fields, override_text, board_position)
     if need <= 0:
         return base

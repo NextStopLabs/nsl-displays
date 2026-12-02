@@ -131,15 +131,17 @@ CREATE TABLE stops (
   UNIQUE (destination_id, position)
 );
 
--- Board pages for one destination: each page has its own via/dest and the
--- boards cycle through them (page 1, 2, …). via/dest on destinations is the
--- fallback (kept equal to page 1) for older readers.
+-- Board pages for one destination: each page has its own via/dest and
+-- optional per-page display seconds (NULL = layout page_seconds default),
+-- and the boards cycle through them (page 1, 2, …). via/dest on
+-- destinations is the fallback (kept equal to page 1) for older readers.
 CREATE TABLE destination_pages (
   id             TEXT PRIMARY KEY,
   destination_id TEXT NOT NULL REFERENCES destinations(id) ON DELETE CASCADE,
   position       INTEGER NOT NULL CHECK (position >= 1),
   via            TEXT NOT NULL DEFAULT '',
   dest           TEXT NOT NULL DEFAULT '',
+  seconds        REAL DEFAULT NULL,
   UNIQUE (destination_id, position)
 );
 
@@ -261,7 +263,7 @@ A JSON object of extra named board fields, for example `{"note": "Via Tamworth"}
 | `schema` | `1`. Unknown higher values are rejected by older readers |
 | `width`, `height` | Must equal the target display's size |
 | `background` | Hex colour, default `#000000` |
-| `page_seconds` | How long each board page shows |
+| `page_seconds` | Default seconds each board page shows (a page's own `seconds` overrides it) |
 | `override.mode` | `replace` (override text replaces one element), `hide_others` (override text only, other elements hidden), `full` (override text fills the display) |
 | `override.replaces` | The `field` whose text is replaced (default `dest`) |
 | `override.hide` | Fields hidden while an override is active |
@@ -290,7 +292,7 @@ A JSON object of extra named board fields, for example `{"note": "Via Tamworth"}
 2. the `is_default` template for that display, else
 3. a built-in **auto-fit** layout (route number on the left, destination text filling the rest).
 
-**Field values at runtime:** `num` = `destinations.num`, or the service `number` when that is `NULL`. `via` and `dest` come from the destination's board page for the active time slot: `k = floor(now / page_seconds)` shows board page `k % n_pages` (a destination with no `destination_pages` rows behaves as a single board page using its `via`/`dest`). There is only one pages system — the board pages. Each board page can have its own layout via `page_elements`: the renderer uses the element list for the active board-page position, falling back to `elements` if no entry exists. Extra fields come from `extra_fields`. During an active override the override text takes the place of the element named in `override.replaces`.
+**Field values at runtime:** `num` = `destinations.num`, or the service `number` when that is `NULL`. `via` and `dest` come from the destination's board page for the active time slot: with per-page times `t1, t2, …` (each page's own `seconds`, else the layout `page_seconds`) the board shows page 1 for `t1` seconds, page 2 for `t2` seconds, then loops (a destination with no `destination_pages` rows behaves as a single board page using its `via`/`dest`). A page holding scrolling text stays up until its scroll finishes, even if that runs past its seconds. There is only one pages system — the board pages. Each board page can have its own layout via `page_elements`: the renderer uses the element list for the active board-page position, falling back to `elements` if no entry exists. Extra fields come from `extra_fields`. During an active override the override text takes the place of the element named in `override.replaces`.
 
 ---
 
