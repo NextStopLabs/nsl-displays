@@ -168,8 +168,9 @@ def draw_text(img, font: dict, text: str, x: int, y: int, colour="#FFB000", spac
 def render_text(font: dict, text: str, colour="#FFB000", spacing: int = 0):
     """Render to a transparent RGBA strip at 1:1 (caller scales to ``scale``).
 
-    For ``scale == 2`` use :func:`smooth_scale2x` (additive-only midway
-    step interpolation, never rounds); other scales use crisp NEAREST.
+    For ``scale == 2`` use :func:`smooth_scale2x` (additive-only: flush
+    recessed runs to foot flares + midway step interpolation, never
+    rounds); other scales use crisp NEAREST.
     """
     from PIL import Image
     w, h = max(1, text_width(font, text, spacing)), max(1, int(font["height"]))
@@ -203,24 +204,99 @@ def _strip_mask_and_ink(img):
     return on, ink
 
 
-def smooth_scale2x(img):
-    """2x upscale with additive-only step interpolation (never rounds).
+def _bridge_additions(on, w, h):
+    """Source pixels to switch on so a recessed straight outer run goes
+    flush with a flared lip (e.g. a stem run pinched 1px above its foot).
 
-    Every source-on pixel still becomes a full 2x2 block - nothing is ever
-    removed, so square corners, bar ends, dots and counters stay exactly
-    as the font designer drew them. A source-off pixel gains a single
-    bridging subpixel only where two perpendicular neighbours form a
-    genuine 1px step: the notch of a staircase on a diagonal or curve.
-    The added pixel sits halfway along the 2-LED riser, turning a chunky
-    2-LED jump into an even staircase. Fills are suppressed wherever the
-    same row continues past the notch (bar meets stem, counters, straight
-    edges), so those stay sharp. Binary output (no grey) so
-    ``frame_to_mono`` and the panels are unaffected. Out-of-bounds
-    neighbours read as off.
+    Scans the left/right silhouette for a straight run of 4+ rows offset
+    exactly 1px inward from a protruding lip row on one end (the lip must
+    be foot-like: no wider than the run's narrowest row + 1, so bars never
+    count as lips). The missing column is filled for the run, skipping the
+    junction row against the far end and any bar-wide rows. Diagonals and
+    short curves only ever manage 1-3 row runs, so they are untouched.
+    """
+    left = [None] * h
+    right = [None] * h
+    width = [0] * h
+    for yy in range(h):
+        xs = [xx for xx in range(w) if on[yy][xx]]
+        if xs:
+            left[yy], right[yy], width[yy] = xs[0], xs[-1], len(xs)
+    add = set()
+
+    def runs(edge):
+        yy = 0
+        while yy < h:
+            if edge[yy] is None:
+                yy += 1
+                continue
+            y0 = yy
+            while yy + 1 < h and edge[yy + 1] == edge[y0]:
+                yy += 1
+            yield y0, yy
+            yy += 1
+
+    def bridge(edge, y0, y1, side, lip_row, fill_rows):
+        c = edge[y0]
+        tgt = c - 1 if side < 0 else c + 1
+        if tgt < 0 or tgt >= w:
+            return
+        if edge[lip_row] != (c - 1 if side < 0 else c + 1):
+            return
+        min_w = min(width[y] for y in range(y0, y1 + 1))
+        if width[lip_row] > min_w + 1:  # bar-wide lip, not a foot flare
+            return
+        for y in fill_rows:
+            if width[y] <= min_w + 1 and not on[y][tgt]:
+                add.add((tgt, y))
+
+    for y0, y1 in runs(left):
+        if y1 - y0 + 1 < 4:
+            continue
+        c = left[y0]
+        if y1 + 1 < h and left[y1 + 1] is not None:  # flared lip below
+            bridge(left, y0, y1, -1, y1 + 1, range(y0 + 1, y1 + 1))
+        if y0 - 1 >= 0 and left[y0 - 1] is not None:  # flared lip above
+            bridge(left, y0, y1, -1, y0 - 1, range(y0, y1))
+    for y0, y1 in runs(right):
+        if y1 - y0 + 1 < 4:
+            continue
+        c = right[y0]
+        if y1 + 1 < h and right[y1 + 1] is not None:
+            bridge(right, y0, y1, +1, y1 + 1, range(y0 + 1, y1 + 1))
+        if y0 - 1 >= 0 and right[y0 - 1] is not None:
+            bridge(right, y0, y1, +1, y0 - 1, range(y0, y1))
+    return add
+
+
+def smooth_scale2x(img):
+    """2x upscale with additive-only smoothing (never rounds).
+
+    Two additive-only passes, both binary (no grey):
+
+    1. Bridge: a straight outer run of 4+ rows recessed exactly 1px from
+       a flared foot-like lip is brought flush with the lip (bar rows
+       skipped), so a pinched stem section matches its foot instead of
+       stepping in and out.
+    2. Step interpolation: a source-off pixel gains a single midway
+       subpixel only where two perpendicular neighbours form a genuine
+       1px step (the notch of a staircase on a diagonal or curve),
+       turning a chunky 2-LED jump into an even staircase. Fills are
+       suppressed wherever the same row continues past the notch (bar
+       meets stem, counters, straight edges), so those stay sharp.
+
+    Nothing is ever removed: square corners, bar ends, dots and counters
+    stay exactly as the font designer drew them. Out-of-bounds neighbours
+    read as off.
     """
     from PIL import Image
     w, h = img.size
     on, ink = _strip_mask_and_ink(img)
+    for (ax, ay) in _bridge_additions(on, w, h):
+        on[ay][ax] = True
+        if ink[ay][ax] is None:
+            src = ink[ay][ax + 1] or ink[ay][ax - 1] or (255, 176, 0)
+            ink[ay][ax] = src[:3] if isinstance(src, tuple) else (255, 176, 0)
     has_alpha = "A" in (img.getbands() or ())
     mode = "RGBA" if has_alpha else "RGB"
     out = Image.new(mode, (w * 2, h * 2), (0, 0, 0, 0) if has_alpha else (0, 0, 0))
