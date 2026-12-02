@@ -38,19 +38,32 @@
       const r = await api("/api/fonts");
       S.fonts = (r.fonts || []).slice();
       paint();
-      // fetch glyph details in the background, few at a time
+      // fetch glyph details in the background, few at a time; transient
+      // failures retry with backoff instead of sticking on "loading…"
+      const fetchOne = async (fid) => {
+        for (let t = 0; ; t++) {
+          try { S.detail[fid] = await api("/api/fonts/" + encodeURIComponent(fid)); break; }
+          catch (e) {
+            if (t >= 4) { S.detail[fid] = { error: true }; break; }
+            await new Promise((r2) => setTimeout(r2, 1000 * (t + 1)));
+          }
+        }
+        paintOne(fid);
+      };
       const q = S.fonts.slice();
       const workers = Array.from({ length: 4 }, async () => {
         while (q.length) {
           const f = q.shift();
-          try { S.detail[f.id] = await api("/api/fonts/" + encodeURIComponent(f.id)); }
-          catch (e) { S.detail[f.id] = null; }
-          paintOne(f.id);
+          await fetchOne(f.id);
         }
       });
       await Promise.all(workers);
       paint();
-    } catch (e) { $("ft-err").textContent = String(e.message || e); }
+    } catch (e) {
+      $("ft-err").innerHTML = `Couldn't load fonts (${esc(String(e.message || e))}). <button id="ft-retry">Retry</button>`;
+      const rb = $("ft-retry");
+      if (rb) rb.onclick = () => { $("ft-err").textContent = ""; load(); };
+    }
   }
 
   function rows() {
@@ -100,12 +113,13 @@
     const H = (typeof LayoutEditor !== "undefined" && LayoutEditor.hanover) || null;
     const text = ($("ft-text") || {}).value || "";
     const z = parseInt(($("ft-scale") || {}).value || "3", 10);
-    if (!f || !H) {
+    const drawMsg = (msg) => {
       cv.width = 300; cv.height = 24;
       const g = cv.getContext("2d"); g.fillStyle = "#000"; g.fillRect(0, 0, cv.width, cv.height);
-      g.fillStyle = "#666"; g.font = "12px monospace"; g.fillText(f ? "" : "loading…", 6, 16);
-      return;
-    }
+      g.fillStyle = "#666"; g.font = "12px monospace"; g.fillText(msg, 6, 16);
+    };
+    if (f && f.error) { drawMsg("failed to load"); return; }
+    if (!f || !H) { drawMsg(f ? "" : "loading…"); return; }
     const tw = Math.max(1, H.width(f, text, 0)), th = Math.max(1, f.height);
     cv.width = tw * z + 8; cv.height = th * z + 8;
     const g = cv.getContext("2d");

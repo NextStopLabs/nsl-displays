@@ -11,6 +11,7 @@ const LayoutEditor = (() => {
   // ---------- Hanover bitmap fonts (server .Fnt files, 1:1 pixels, LSB = top) ----------
   // Standalone (no editor state): app.js Preview uses LayoutEditor.hanover too.
   const hanCache = {};
+  const hanPending = {};
   const imgCache = {};
   function loadImage(src) {
     if (!src) return null;
@@ -50,18 +51,30 @@ const LayoutEditor = (() => {
     return true;
   }
   async function hanFetch(id) {
-    if (hanCache[id]) return hanCache[id];
-    const r = await api(`/api/fonts/${encodeURIComponent(id)}`);
-    hanCache[id] = r;
-    return r;
+    const hit = hanCache[id];
+    if (hit && !hit.failedAt) return hit;
+    if (hanPending[id]) return hanPending[id];
+    hanPending[id] = api(`/api/fonts/${encodeURIComponent(id)}`).then((r) => {
+      hanCache[id] = r;
+      delete hanPending[id];
+      return r;
+    }).catch((e) => {
+      delete hanPending[id];
+      // Transient failure only: previews keep rendering with the fallback
+      // and retry on next access after the cooldown below. Never poison
+      // the cache, or one blip means defaults until reload.
+      hanCache[id] = { failedAt: Date.now() };
+      throw e;
+    });
+    return hanPending[id];
   }
   function hanGet(id) {
-    if (hanCache[id] === "failed") return null;
-    if (!hanCache[id]) {
-      hanFetch(id).catch(() => { hanCache[id] = "failed"; });
-      return null;
-    }
-    return hanCache[id];
+    const hit = hanCache[id];
+    if (hit && !hit.failedAt) return hit;
+    // Cooldown so every animation frame doesn't refire a failing fetch.
+    if (hit && hit.failedAt && Date.now() - hit.failedAt < 10000) return null;
+    hanFetch(id).catch(() => {});
+    return null;
   }
   function hanWidth(f, text, spacing) {
     let w = 0;
@@ -109,8 +122,14 @@ const LayoutEditor = (() => {
   }
   const hanover = {
     list: async () => {
-      if (!hanover._list) hanover._list = await api("/api/fonts").then((r) => r.fonts || []).catch(() => []);
-      return hanover._list;
+      if (hanover._list && hanover._list.length) return hanover._list;
+      if (hanover._pending) return hanover._pending;
+      hanover._pending = api("/api/fonts").then((r) => {
+        hanover._list = r.fonts || [];
+        hanover._pending = null;
+        return hanover._list;
+      }).catch(() => { hanover._pending = null; return hanover._list || []; });
+      return hanover._pending;
     },
     get: hanGet, width: hanWidth, draw: hanDraw,
     isHan: (id) => typeof id === "string" && id.indexOf("han-") === 0,
@@ -549,6 +568,7 @@ const LayoutEditor = (() => {
           <div style="flex:0 0 90px"><label>Scale</label><input data-p=scale type=number min=1 max=8 value="${el.scale || 1}"></div>
           <div style="flex:0 0 90px"><label>Spacing</label><input data-p=spacing type=number min=-8 max=16 value="${el.spacing || 0}"></div>
         </div>
+        ${ed.hanIds === null ? `<div class=hint>Loading Hanover fonts…</div>` : ""}
       </div>` : "";
     const textBehaviour = !isImage ? `
       <div class=row>
@@ -764,13 +784,26 @@ const LayoutEditor = (() => {
     let extraKeys = [];
     const preDisp = ctx.displayId || null, preTab = parseInt(ctx.tab, 10) || 1;
     try { extraKeys = Object.keys(JSON.parse(dest.extra_fields || "{}")); } catch (e) { /* ignore */ }
-    ed = { did, lay: null, src: "", sel: -1, scale: 3, pscale: 2, tab: 1, hanIds: [],
+    ed = { did, lay: null, src: "", sel: -1, scale: 3, pscale: 2, tab: 1, hanIds: null,
            fields: { num: dest.num || serviceNumber || "", via: dest.via || "", dest: dest.dest || "" },
            pages: (ctx.pages && ctx.pages.length ? ctx.pages :
              [{ via: dest.via || "", dest: dest.dest || "" }]),
            ovText: "", extraKeys, displays, apiFn, errFn };
-    apiFn("/api/fonts").then((r) => { if (ed) { ed.hanIds = (r.fonts || []).map((f) => f.id); renderProps(); } })
-      .catch(() => { if (ed) ed.hanIds = []; });
+    const loadHanIds = (tries) => {
+      apiFn("/api/fonts").then((r) => {
+        if (!ed) return;
+        ed.hanIds = (r.fonts || []).map((f) => f.id);
+        renderProps();
+      }).catch(() => {
+        if (!ed || ed.hanIds) return; // closed, or a later load already won
+        // Transient failure: retry with capped backoff while the editor
+        // stays open, so the dropdown fills in instead of sticking on
+        // built-ins until reload.
+        setTimeout(() => { if (ed && !ed.hanIds) loadHanIds(tries + 1); },
+          Math.min(30000, 1000 * Math.pow(2, tries || 0)));
+      });
+    };
+    loadHanIds(0);
     for (const k of extraKeys) { try { ed.fields[k] = JSON.parse(dest.extra_fields)[k]; } catch (e) { /* ignore */ } }
     mount.innerHTML = `
       <div class=prog-header>
