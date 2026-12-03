@@ -757,7 +757,7 @@ function renderSvcCode(code) {
     const m = svcOrdered();
     const idx = parseInt(field, 10);
     const exact = (idx >= 1 && idx <= m.length) ? idx - 1 : -1;
-    const n = Math.min(3, m.length);
+    const n = Math.min(2, m.length);
     const a = Math.max(0, Math.min(exact >= 0 ? exact - 1 : 0, m.length - n));
     let h = "";
     for (let i = a; i < a + n; i++) {
@@ -768,13 +768,13 @@ function renderSvcCode(code) {
       <div class="list">${h || `<div class="item"><span>&nbsp;</span><span>${(state.services || []).length ? "NONE" : "LOADING…"}</span></div>`}</div>
       <div class="line">${err}<span class="entry">${field}</span></div>
     </div>`;
-    hint.textContent = "Type service no · ENT = next · X = cancel";
+    hint.textContent = "▲▼ scroll · Type no · ENT = next · X = cancel";
   } else {
     const svc = lockedService();
     const dests = destOrdered(svc);
     const idx = parseInt(field, 10);
     const sel = (idx >= 1 && idx <= dests.length) ? idx - 1 : -1;
-    const n = Math.min(3, dests.length);
+    const n = Math.min(2, dests.length);
     const a = Math.max(0, Math.min(sel >= 0 ? sel - 1 : 0, dests.length - n));
     let h = "";
     for (let i = a; i < a + n; i++) {
@@ -788,7 +788,7 @@ function renderSvcCode(code) {
       <div class="list">${h}</div>
       <div class="line">${err}<span class="entry">${field}</span></div>
     </div>`;
-    hint.textContent = "Type dest no · ENT = select · X = back";
+    hint.textContent = "▲▼ scroll · Type no · ENT = select · X = back";
   }
 }
 function renderScreen() {
@@ -1257,6 +1257,24 @@ async function confirm() {
     state.mode = "destinations"; state.selDest = 0; state.listError = ""; render();
   }
 }
+/* Mode-2 arrow scrolling: ▲▼ walks the option list, writing the
+   highlighted index into the entry field so ENT confirms it.
+   Wraps around at the ends; ignored when the list is unknown. */
+function stepEntrySel(d) {
+  let n = 0;
+  if (state.entryStage === "svc") {
+    n = (state.services || []).length;
+  } else {
+    const svc = lockedService();
+    n = svc ? (svc.destinations || []).length : state.svcCount;
+  }
+  if (!(n >= 1)) return;
+  const cur = parseInt(state.code.join(""), 10) || 0;
+  const next = (((cur - 1 + d) % n) + n) % n + 1;
+  state.code = String(next).split("");
+  state.codeError = "";
+  render();
+}
 function move(dir) {
   if (state.mode === "rail_from" || state.mode === "rail_to") {
     railCommitTap();
@@ -1269,6 +1287,12 @@ function move(dir) {
     if (dir === "up") state.railSel = Math.max(0, state.railSel - 1);
     if (dir === "down") state.railSel = Math.min(Math.max(0, n - 1), state.railSel + 1);
     render();
+    return;
+  }
+  if (state.mode === "code" && state.entryMode === "service_dest") {
+    if (dir === "up") { stepEntrySel(-1); return; }     // ▲ previous option
+    if (dir === "down") { stepEntrySel(1); return; }    // ▼ next option
+    if (dir === "left") backspace();
     return;
   }
   if (state.mode === "code" || state.mode === "insert" || state.mode === "depart") {
