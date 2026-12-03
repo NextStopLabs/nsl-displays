@@ -111,7 +111,8 @@ CREATE TABLE IF NOT EXISTS display_outputs (
   transport TEXT DEFAULT 'local', receiver_addr TEXT, program_display TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS keypad_config (
   controller_id TEXT PRIMARY KEY, device_match TEXT DEFAULT '',
-  auto_select INTEGER DEFAULT 1, entry_timeout_ms INTEGER DEFAULT 5000, entry_display TEXT DEFAULT 'front');
+  auto_select INTEGER DEFAULT 1, entry_timeout_ms INTEGER DEFAULT 5000, entry_display TEXT DEFAULT 'front',
+  entry_mode TEXT DEFAULT 'code');
 CREATE TABLE IF NOT EXISTS wifi_networks (
   controller_id TEXT NOT NULL, ssid TEXT NOT NULL, secret TEXT DEFAULT '',
   priority INTEGER DEFAULT 0, kind TEXT DEFAULT 'hotspot', PRIMARY KEY (controller_id, ssid));
@@ -161,7 +162,8 @@ def connect(url: str | None = None) -> sqlite3.Connection:
                        "ALTER TABLE releases ADD COLUMN organisation_id TEXT",
                        "ALTER TABLE p_gpio_rules ADD COLUMN board_source TEXT NOT NULL DEFAULT 'text'",
                        "ALTER TABLE p_gpio_rules ADD COLUMN destination_id TEXT",
-                       "ALTER TABLE p_stops ADD COLUMN crs TEXT NOT NULL DEFAULT ''"):
+                       "ALTER TABLE p_stops ADD COLUMN crs TEXT NOT NULL DEFAULT ''",
+                       "ALTER TABLE keypad_config ADD COLUMN entry_mode TEXT DEFAULT 'code'"):
             try:
                 con.execute(_ddl)
                 con.commit()

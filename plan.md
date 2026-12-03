@@ -556,6 +556,11 @@ A standard **USB keyboard number row and/or USB numeric keypad** is the main on-
 5. Unknown code: the display briefly shows an "invalid code" message and nothing changes.
 6. Codes are looked up in the **active program** only; selecting a program is a separate action (key action, portal or local controller).
 
+**Controller modes** (Pi-local setting, `keypad_config.entry_mode`, changed on the bus at 192.168.4.1 → Keypad entry):
+- **Mode 1 — destination code** (default): above. Each destination has its code; typing it selects the service and destination in one go.
+- **Mode 2 — service number + destination number**: two fixed 4-char stages. Stage 1 takes the service number (`services.number`, matched exact or zero-padded, e.g. typed `0002` matches service `2` or `100` via `0100`); **ENT** locks it. Stage 2 takes the 1-based destination index inside that service in position order (typed `0003` = 3rd destination); **ENT** selects. With auto-select each stage commits at 4 digits. **X** in stage 2 steps back to stage 1; timeout resets the whole entry. Selection has the same activation semantics as mode 1 (stop 1, override cleared).
+- **Fill rule (both keypad and handset):** fixed-width fields fill from the right and any blank char is assumed `0`, so typing `2` shows and submits `0002`. Mode 1 codes are variable-length and keep their exact digits.
+
 The same code entry box is available on the portal remote control page and the local controller. If the keypad is unplugged the controller keeps running and reconnects it automatically when it returns.
 
 ---

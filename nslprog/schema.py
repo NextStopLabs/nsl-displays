@@ -240,7 +240,8 @@ CREATE TABLE IF NOT EXISTS keypad_config (
   device_match TEXT NOT NULL DEFAULT '',
   auto_select INTEGER NOT NULL DEFAULT 1 CHECK (auto_select IN (0,1)),
   entry_timeout_ms INTEGER NOT NULL DEFAULT 5000,
-  entry_display TEXT NOT NULL DEFAULT 'front'
+  entry_display TEXT NOT NULL DEFAULT 'front',
+  entry_mode TEXT NOT NULL DEFAULT 'code' CHECK (entry_mode IN ('code','service_dest'))
 );
 
 CREATE TABLE IF NOT EXISTS keypad_keys (

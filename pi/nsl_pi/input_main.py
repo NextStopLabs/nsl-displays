@@ -242,6 +242,39 @@ def _gpio_loop(core):
             pass
 
 
+def _keypad_cfg(core) -> dict:
+    """Live keypad settings from controller.db (entry mode switch included).
+
+    Read defensively: pre-mode databases may lack the column, and the table
+    may be absent in stripped test DBs - fall back to code-mode defaults.
+    """
+    cfg = {"auto_select": True, "timeout_ms": 5000, "entry_mode": "code"}
+    try:
+        from nsl_pi.store import ensure_keypad_columns
+        ensure_keypad_columns(core._con)
+        row = core._con.execute(
+            "SELECT auto_select, entry_timeout_ms, entry_mode FROM keypad_config WHERE id=1").fetchone()
+        core._con.commit()
+    except Exception:
+        return cfg
+    if not row:
+        return cfg
+    try:
+        cfg["auto_select"] = bool(row["auto_select"])
+    except Exception:
+        pass
+    try:
+        cfg["timeout_ms"] = max(500, int(row["entry_timeout_ms"] or 5000))
+    except Exception:
+        pass
+    try:
+        mode = str(row["entry_mode"] or "code")
+        cfg["entry_mode"] = mode if mode in ("code", "service_dest") else "code"
+    except Exception:
+        pass
+    return cfg
+
+
 def main():
     from nsl_pi.store import init_controller_db
     from nsl_pi.core import Core
@@ -280,9 +313,41 @@ def main():
                     name = ecodes.KEY[ev.code]
                 except Exception:
                     continue
+                # Pick up settings changes (entry mode switch) whenever idle.
+                if not entry.buf and entry.stage == "service":
+                    cfg = _keypad_cfg(core)
+                    if (cfg["entry_mode"] != entry.entry_mode
+                            or cfg["auto_select"] != entry.auto_select
+                            or cfg["timeout_ms"] != entry.timeout_ms):
+                        entry = KeypadEntry(auto_select=cfg["auto_select"],
+                                            timeout_ms=cfg["timeout_ms"],
+                                            entry_mode=cfg["entry_mode"])
                 evt = entry.press(name)
                 kind = evt.get("kind")
-                if kind == "select":
+                if kind == "service":
+                    # Stage 1 locked: validate the service number now so a
+                    # bad number fails fast instead of waiting for stage 2.
+                    try:
+                        if core.resolve_service_number(evt.get("service_number", "")) is None:
+                            raise ValueError("INVALID")
+                        print(f"nsl-input: service {evt.get('service_number')} locked, enter dest", flush=True)
+                    except Exception as e:
+                        entry.reset()
+                        print(f"nsl-input: service {evt.get('service_number')} rejected ({e})", flush=True)
+                elif kind == "select" and evt.get("service_number"):
+                    try:
+                        core.select_service_destination(evt["service_number"], evt["dest_index"],
+                                                        source="keypad")
+                        print(f"nsl-input: service {evt['service_number']} dest #{evt['dest_index']} selected",
+                              flush=True)
+                    except Exception as e:
+                        print(f"nsl-input: service {evt.get('service_number')} dest #{evt.get('dest_index')} rejected ({e})",
+                              flush=True)
+                    entry.reset()
+                elif kind == "invalid":
+                    entry.reset()
+                    print(f"nsl-input: entry rejected ({evt.get('reason')})", flush=True)
+                elif kind == "select":
                     try:
                         core.select_code(evt["code"], source="keypad")
                         print(f"nsl-input: code {evt['code']} selected", flush=True)

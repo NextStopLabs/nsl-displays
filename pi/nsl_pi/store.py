@@ -28,6 +28,17 @@ def _utcnow() -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def ensure_keypad_columns(con):
+    """Migration: keypad_config gains entry_mode on pre-existing databases."""
+    try:
+        cols = [r[1] for r in con.execute("PRAGMA table_info(keypad_config)").fetchall()]
+        if "entry_mode" not in cols:
+            con.execute("ALTER TABLE keypad_config ADD COLUMN entry_mode TEXT NOT NULL DEFAULT 'code'")
+            con.commit()
+    except Exception:
+        pass
+
+
 def init_controller_db(path: str, controller_name: str = "", role: str = "front"):
     """Bootstrap a fresh controller.db. controller_name stays EMPTY unless the
     caller passes one (installer --unit, nsl-set-unit, local UI): nothing in
@@ -56,6 +67,7 @@ def init_controller_db(path: str, controller_name: str = "", role: str = "front"
             con.execute("ALTER TABLE state ADD COLUMN rail_to_stop_id TEXT DEFAULT NULL")
     except Exception:
         pass
+    ensure_keypad_columns(con)
     if fresh:
         import json
         ap = f"NSL-{controller_name}" if controller_name else "NSL-setup"
@@ -64,7 +76,7 @@ def init_controller_db(path: str, controller_name: str = "", role: str = "front"
             "INSERT OR IGNORE INTO controller_config (id, version, matrix_options, audio_device, ap_name, startup_mode, release_channel, portal_url, controller_name, updated_at) VALUES (1,1,?,?,?,?,?,?,?,?)",
             (json.dumps({}), "default", ap, "restore", "stable",
              "https://nsldisplays.com/portal", controller_name, _utcnow()))
-        con.execute("INSERT OR IGNORE INTO keypad_config VALUES (1,'',1,5000,'front')")
+        con.execute("INSERT OR IGNORE INTO keypad_config (id, device_match, auto_select, entry_timeout_ms, entry_display, entry_mode) VALUES (1,'',1,5000,'front','code')")
         for key_name, role_, param in DEFAULT_KEYMAP:
             if role_ == "digit":
                 con.execute("INSERT OR IGNORE INTO keypad_keys (id, key_name, role, digit, step_order, action, action_param) VALUES (?,?,?,?,?,?,?)",

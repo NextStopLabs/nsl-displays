@@ -59,6 +59,74 @@ def test_enter_selects_short_code():
     assert ev["kind"] == "enter"  # empty buffer: nothing to submit
 
 
+def test_service_dest_two_stage_enter():
+    k = KeypadEntry(auto_select=False, entry_mode="service_dest")
+    assert k.field() == "0000"  # blanks assumed 0, fill from right
+    ev = k.press("KEY_2")
+    assert ev["kind"] == "digit" and ev["field"] == "0002" and ev["stage"] == "service"
+    ev = k.press("KEY_ENTER")
+    assert ev["kind"] == "service" and ev["service_number"] == "0002"
+    assert ev["stage"] == "dest" and k.field() == "0000"
+    ev = k.press("KEY_3")
+    assert ev["kind"] == "digit" and ev["field"] == "0003"
+    ev = k.press("KEY_ENTER")
+    assert ev["kind"] == "select"
+    assert ev["service_number"] == "0002" and ev["dest_index"] == 3
+
+
+def test_service_dest_auto_commit_at_four():
+    k = KeypadEntry(auto_select=True, entry_mode="service_dest")
+    for d in "000":
+        ev = k.press(f"KEY_{d}")
+        assert ev["kind"] == "digit"
+    ev = k.press("KEY_2")
+    assert ev["kind"] == "service" and ev["service_number"] == "0002"
+    for d in "000":
+        ev = k.press(f"KEY_{d}")
+        assert ev["kind"] == "digit"
+    ev = k.press("KEY_3")
+    assert ev["kind"] == "select" and ev["dest_index"] == 3
+
+
+def test_service_dest_back_and_timeout():
+    k = KeypadEntry(auto_select=False, entry_mode="service_dest", timeout_ms=1)
+    k.press("KEY_2")
+    k.press("KEY_ENTER")  # lock service
+    assert k.stage == "dest"
+    ev = k.press("KEY_ESC")  # X steps back to service stage
+    assert ev["kind"] == "clear" and ev["stage"] == "service"
+    assert k.service_number == "" and k.field() == "0000"
+    k.press("KEY_1")
+    k.press("KEY_ENTER")
+    assert k.stage == "dest"
+    import time
+    time.sleep(0.01)
+    ev = k.press("KEY_5")  # timeout: full reset to service stage
+    assert k.stage == "service" and k.service_number == ""
+    assert ev["stage"] == "service" and ev["field"] == "0005"
+
+
+def test_service_dest_zero_index_invalid():
+    k = KeypadEntry(auto_select=False, entry_mode="service_dest")
+    k.press("KEY_2")
+    k.press("KEY_ENTER")
+    for d in "0000":
+        k.press(f"KEY_{d}")
+    ev = k.press("KEY_ENTER")
+    assert ev["kind"] == "invalid"
+    assert k.stage == "service"  # reset, ready for a fresh entry
+
+
+def test_code_mode_ignores_service_dest_keys():
+    # code mode is unchanged: raw buffer, 8-digit auto-select
+    k = KeypadEntry(auto_select=True, entry_mode="code")
+    assert k.field() == ""
+    for d in "1000000":
+        k.press(f"KEY_{d}")
+    ev = k.press("KEY_1")
+    assert ev["kind"] == "select" and ev["code"] == "10000001"
+
+
 def test_gpio_press_long_double():
     ds = GpioDispatcher(
         [{"id": "b1", "pin": 17, "active_low": 1}],

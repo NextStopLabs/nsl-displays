@@ -545,7 +545,7 @@
   <div class="hint" id="hint">D = type code · ▲▼ = services · ENT = select</div>
 
 <script>
-const state = { services: [], current: {}, mode: "view", selSvc: 0, selDest: 0, code: [], codeError: "", listError: "", selAdmin: 0, adminMsg: "", programs: [], selProg: 0, seq: [], railFrom: null, railTo: null, railBuf: "", railMatches: [], railSel: 0, railTap: null };
+const state = { services: [], current: {}, mode: "view", selSvc: 0, selDest: 0, code: [], codeError: "", listError: "", selAdmin: 0, adminMsg: "", programs: [], selProg: 0, seq: [], railFrom: null, railTo: null, railBuf: "", railMatches: [], railSel: 0, railTap: null, entryMode: "code", entryStage: "svc", svcNumber: "", svcCount: 0 };
 const MAX_CODE = 4;
 const LIST_ROWS = 4;
 const screen = document.getElementById("screen");
@@ -575,6 +575,14 @@ async function refresh() {
   }
   if (state.mode === "view") render();
 }
+/* Entry mode (code vs service+dest numbers) is a Pi-local setting:
+   fetch once at startup; the input service picks it up when idle. */
+async function loadEntryMode() {
+  try {
+    const k = await api("/api/keypad");
+    if (k && (k.entry_mode === "service_dest" || k.entry_mode === "code")) state.entryMode = k.entry_mode;
+  } catch(e) {}
+}
 
 /* ---------- helpers ---------- */
 function sortLists() {
@@ -589,6 +597,22 @@ function sortLists() {
 function fmtCode(c) {
   if (!c && c !== "0") return "----";
   return String(c).padStart(4, "0");
+}
+/* Fixed-width entry field: fills from the right, blanks are 0.
+   '2' -> '0002'. Used by mode-2 (service/dest number) stages. */
+function fmtEntry(digits) {
+  return (digits.join("")).padStart(MAX_CODE, "0");
+}
+/* Find a service by number: exact first, then zero-padded to 4
+   ('100' matches a typed '0100', '2' matches '0002'). */
+function findService(num) {
+  const list = state.services || [];
+  let s = list.find(s => String(s.number || "") === String(num));
+  if (!s) {
+    const pad = String(num).padStart(4, "0");
+    s = list.find(s => String(s.number || "").padStart(4, "0") === pad);
+  }
+  return s || null;
 }
 function fmtDepEntry(digits) {
   const d = (digits || []).join("");
@@ -707,6 +731,27 @@ function paintKeys() {
     b.classList.toggle("amber", active.has(k));
   });
 }
+/* Mode-2 code screens (entryMode 'service_dest'): two fixed-width stages.
+   Stage 1 locks the service number, stage 2 the destination index inside
+   it. Fields fill from the right with blanks assumed 0 ('2' -> '0002'). */
+function renderSvcCode(code) {
+  const field = fmtEntry(state.code);
+  if (state.entryStage === "svc") {
+    screen.innerHTML = `<div class="hv-flex">
+      <div class="line"><span class="small dim">CURRENT</span><span class="small">SERVICE NO</span></div>
+      <div class="line"><span class="big">${esc(code)}</span><span class="entry">${field}</span></div>
+      <div class="line"><span class="small err">${state.codeError ? esc(state.codeError) : "&nbsp;"}</span></div>
+    </div>`;
+    hint.textContent = "Type service no · ENT = next · X = cancel";
+  } else {
+    screen.innerHTML = `<div class="hv-flex">
+      <div class="line"><span class="small dim">SVC ${esc(state.svcNumber)}</span><span class="small">DEST NO</span></div>
+      <div class="line"><span class="big">${esc(state.svcCount ? state.svcCount + " DESTS" : code)}</span><span class="entry">${field}</span></div>
+      <div class="line"><span class="small err">${state.codeError ? esc(state.codeError) : "&nbsp;"}</span></div>
+    </div>`;
+    hint.textContent = "Type dest no · ENT = select · X = back";
+  }
+}
 function renderScreen() {
   const cur = state.current || {};
   const dest = cur.destination || {};
@@ -715,6 +760,7 @@ function renderScreen() {
   const code = fmtCode(dest.code || svc.number || "");
 
   if (state.mode === "code") {
+    if (state.entryMode === "service_dest") return renderSvcCode(code);
     const entry = Array(MAX_CODE).fill("-").map((d,i) => state.code[i] || d).join("");
     screen.innerHTML = `<div class="hv-flex">
       <div class="line"><span class="small dim">CURRENT</span><span class="small">ENTER CODE</span></div>
@@ -828,7 +874,9 @@ function renderScreen() {
 
 /* ---------- actions (logic unchanged) ---------- */
 function enterCode() {
-  state.mode = "code"; state.code = []; state.codeError = ""; render();
+  state.mode = "code"; state.code = []; state.codeError = "";
+  state.entryStage = "svc"; state.svcNumber = ""; state.svcCount = 0;
+  render();
 }
 function enterInsert() {
   state.mode = "insert"; state.code = []; state.codeError = ""; render();
@@ -963,11 +1011,49 @@ async function cancelCode() {
     return;
   }
   if (state.mode === "rail_from" || state.mode === "rail_to") { state.mode = "view"; state.codeError = ""; render(); return; }
-  if (state.mode === "code" || state.mode === "insert" || state.mode === "depart") { state.mode = "view"; state.codeError = ""; render(); return; }
+  if (state.mode === "code" || state.mode === "insert" || state.mode === "depart") {
+    // mode-2 dest stage: X steps back to the service stage
+    if (state.mode === "code" && state.entryMode === "service_dest" && state.entryStage === "dest") {
+      state.entryStage = "svc"; state.code = []; state.svcNumber = ""; state.svcCount = 0;
+      state.codeError = ""; render(); return;
+    }
+    state.mode = "view"; state.codeError = ""; render(); return;
+  }
   if (state.mode === "admin") { state.mode = "view"; state.adminMsg = ""; render(); return; }
   if (state.mode === "programs") { state.mode = "admin"; state.adminMsg = ""; render(); return; }
   if (state.mode === "destinations") { state.mode = "services"; state.listError = ""; render(); return; }
   if (state.mode === "services") { state.mode = "view"; render(); }
+}
+/* Mode-2 confirm: stage 1 locks the service number (zero-padded match),
+   stage 2 selects the Nth destination inside it. Server re-validates. */
+async function confirmSvcCode() {
+  const typed = fmtEntry(state.code);
+  if (state.entryStage === "svc") {
+    const svc = findService(state.code.join("") || typed);
+    if (!svc) {
+      // services list may not have loaded yet: let the server decide on ENT
+      if ((state.services || []).length) {
+        state.codeError = "NOT FOUND"; buzz([35, 40, 35]); render(); return;
+      }
+    }
+    state.svcNumber = typed;
+    state.svcCount = svc ? (svc.destinations || []).length : 0;
+    state.entryStage = "dest"; state.code = []; state.codeError = ""; render();
+    return;
+  }
+  const idx = parseInt(typed, 10);
+  if (!(idx >= 1)) { state.codeError = "NOT FOUND"; buzz([35, 40, 35]); render(); return; }
+  if (state.svcCount && idx > state.svcCount) {
+    state.codeError = "NOT FOUND"; buzz([35, 40, 35]); render(); return;
+  }
+  try {
+    await api("/api/command", {command:"service_destination", service_number: state.svcNumber, dest_index: idx});
+    state.mode = "view"; state.code = []; state.codeError = "";
+    state.entryStage = "svc"; state.svcNumber = ""; state.svcCount = 0;
+    await refresh();
+  } catch(e) {
+    state.codeError = "NOT FOUND"; buzz([35, 40, 35]); render();
+  }
 }
 async function confirm() {
   if (state.mode === "admin") {
@@ -1091,6 +1177,7 @@ async function confirm() {
     return;
   }
   if (state.mode === "code") {
+    if (state.entryMode === "service_dest") return confirmSvcCode();
     const c = state.code.join("");
     if (c.length === 0) return;
     try {
@@ -1247,6 +1334,7 @@ document.addEventListener("keydown", (e) => {
 
 setInterval(refresh, 2000);
 render();
+loadEntryMode();
 refresh();
 </script>
 </body>

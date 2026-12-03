@@ -17,7 +17,7 @@ ACTIONS = {
     "stop_next", "stop_prev", "stop_first",
     "program_next", "program_prev", "program_select",
     "service_next", "service_prev", "destination_next", "destination_prev",
-    "destination_code", "override_apply", "override_clear",
+    "destination_code", "service_destination", "override_apply", "override_clear",
     "volume_up", "volume_down", "volume_mute",
     "net_update_mode", "net_ap", "system_apply_pending",
     "insert_code", "insert_destination", "insert_clear",
@@ -749,6 +749,99 @@ class Core:
         self._emit("state")
         return self.state()
 
+    # ---- service+dest entry (keypad entry_mode 'service_dest') ----
+    ENTRY_STAGE_WIDTH = 4
+
+    @staticmethod
+    def _pad_stage(raw: str | int) -> str:
+        """Zero-fill a 4-char entry field: blanks (left) are assumed 0.
+
+        '2' -> '0002'. Right-aligned: typed digits fill from the right.
+        """
+        return str(raw or "").strip().rjust(Core.ENTRY_STAGE_WIDTH, "0")
+
+    def resolve_service_number(self, service_number: str | int) -> dict | None:
+        """Service row in the ACTIVE program matching a service number.
+
+        Exact match wins; otherwise compares zero-padded to 4 ('2' matches
+        number '2' as '0002', and '100' matches a typed '0100'). None when
+        no program is active or nothing matches.
+        """
+        want = str(service_number or "").strip()
+        if not want:
+            return None
+        st = self.state()
+        if not st["program_id"]:
+            return None
+        pc = self._open_prog(st["program_id"], st["program_version"])
+        if pc is None:
+            return None
+        try:
+            rows = [dict(r) for r in pc.execute("SELECT * FROM services")]
+        finally:
+            pc.close()
+        for r in rows:
+            if str(r.get("number") or "") == want:
+                return r
+        padded = want.rjust(self.ENTRY_STAGE_WIDTH, "0")
+        for r in rows:
+            if str(r.get("number") or "").rjust(self.ENTRY_STAGE_WIDTH, "0") == padded:
+                return r
+        return None
+
+    def count_service_destinations(self, service_id: str) -> int:
+        st = self.state()
+        if not st["program_id"]:
+            return 0
+        pc = self._open_prog(st["program_id"], st["program_version"])
+        if pc is None:
+            return 0
+        try:
+            row = pc.execute("SELECT COUNT(*) AS n FROM destinations WHERE service_id=?",
+                             (service_id,)).fetchone()
+            return int(row["n"] or 0)
+        finally:
+            pc.close()
+
+    def select_service_destination(self, service_number: str | int, dest_index: str | int,
+                                   source: str = "keypad", user_id: str | None = None) -> dict:
+        """Mode-two selection: service number + 1-based destination index.
+
+        Index runs over the service's destinations in position order, so the
+        driver types e.g. 0002 ENT 0003 for the 3rd destination of service 2.
+        Same activation semantics as select_code: stop 1, override cleared.
+        """
+        svc = self.resolve_service_number(service_number)
+        if svc is None:
+            raise ValueError("INVALID")
+        try:
+            idx = int(str(dest_index or "").strip())
+        except (TypeError, ValueError):
+            raise ValueError("INVALID")
+        st = self.state()
+        pc = self._open_prog(st["program_id"], st["program_version"])
+        if pc is None:
+            raise ValueError("INVALID")
+        try:
+            dests = list(pc.execute("SELECT * FROM destinations WHERE service_id=? ORDER BY position",
+                                    (svc["id"],)).fetchall())
+            if not 1 <= idx <= len(dests):
+                raise ValueError("INVALID")
+            dest = dests[idx - 1]
+            stop = pc.execute("SELECT * FROM stops WHERE destination_id=? ORDER BY position LIMIT 1",
+                              (dest["id"],)).fetchone()
+            self._con.execute(
+                "UPDATE state SET service_id=?, destination_id=?, stop_id=?, override_text=NULL, override_set_at=NULL, insert_destination_id=NULL, rail_from_stop_id=NULL, rail_to_stop_id=NULL, depart_time=NULL, depart_mins=NULL, depart_expires_at=NULL, updated_at=? WHERE id=1",
+                (dest["service_id"], dest["id"], stop["id"] if stop else None, _utcnow()))
+            self._reset_rotation()
+            self._log(source, f"service_destination {svc.get('number')}#{idx}", user_id)
+            self._con.commit()
+        finally:
+            pc.close()
+        self._clear_oneshot_gpio_overlays()
+        self._emit("state")
+        return self.state()
+
     def select_destination(self, destination_id: str, source="local", user_id=None) -> dict:
         st = self.state()
         pc = self._open_prog(st["program_id"], st["program_version"])
@@ -1002,6 +1095,9 @@ class Core:
         action = {"destination_code": "select_code", "program_select": "select_program"}.get(action, action)
         if action == "select_code":
             return self.select_code(cmd.get("code", ""), source=source, user_id=user_id)
+        if action == "service_destination":
+            return self.select_service_destination(cmd.get("service_number", ""), cmd.get("dest_index", cmd.get("destination_number", "")),
+                                                   source=source, user_id=user_id)
         if action == "select_destination":
             return self.select_destination(cmd.get("destination_id", ""), source=source, user_id=user_id)
         if action == "insert_code":

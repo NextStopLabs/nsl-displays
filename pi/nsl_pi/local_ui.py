@@ -189,6 +189,63 @@ def api_browse():
     return get_core().browse()
 
 
+@app.get("/api/keypad")
+def api_keypad_get():
+    """Keypad entry settings (entry mode switch lives here, Pi-local)."""
+    from .store import ensure_keypad_columns
+    base = os.environ.get("NSL_BASE", "/var/lib/nsl")
+    con = _db_connect(os.path.join(base, "controller.db"))
+    try:
+        ensure_keypad_columns(con)
+        cur = con.execute("SELECT * FROM keypad_config WHERE id=1")
+        row = cur.fetchone()
+        if not row:
+            return {"entry_mode": "code", "auto_select": 1,
+                    "entry_timeout_ms": 5000,
+                    "entry_display": "front", "device_match": ""}
+        return dict(zip([d[0] for d in cur.description], row))
+    finally:
+        con.close()
+
+
+@app.put("/api/keypad")
+def api_keypad_put(body: dict):
+    """Save keypad entry settings. entry_mode: 'code' | 'service_dest'."""
+    import datetime as _dt
+    from .store import ensure_keypad_columns
+    body = body or {}
+    mode = str(body.get("entry_mode", "code") or "code")
+    if mode not in ("code", "service_dest"):
+        raise HTTPException(400, "entry_mode must be 'code' or 'service_dest'")
+    try:
+        auto = 1 if int(body.get("auto_select", 1)) else 0
+    except (TypeError, ValueError):
+        raise HTTPException(400, "auto_select must be 0/1")
+    try:
+        timeout = int(body.get("entry_timeout_ms", 5000))
+        if not 500 <= timeout <= 60000:
+            raise ValueError()
+    except (TypeError, ValueError):
+        raise HTTPException(400, "entry_timeout_ms must be 500..60000")
+    display = str(body.get("entry_display", "front") or "front")[:32]
+    match = str(body.get("device_match", "") or "")[:128]
+    base = os.environ.get("NSL_BASE", "/var/lib/nsl")
+    con = _db_connect(os.path.join(base, "controller.db"))
+    try:
+        ensure_keypad_columns(con)
+        exists = con.execute("SELECT 1 FROM keypad_config WHERE id=1").fetchone()
+        if exists:
+            con.execute("UPDATE keypad_config SET entry_mode=?, auto_select=?, entry_timeout_ms=?, entry_display=?, device_match=? WHERE id=1",
+                        (mode, auto, timeout, display, match))
+        else:
+            con.execute("INSERT INTO keypad_config (id, device_match, auto_select, entry_timeout_ms, entry_display, entry_mode) VALUES (1,?,?,?,?,?)",
+                        (match, auto, timeout, display, mode))
+        con.commit()
+    finally:
+        con.close()
+    return {"ok": True, "entry_mode": mode}
+
+
 @app.post("/api/programs/import")
 def api_import_pack(file: UploadFile = File(...)):
     """Import .nslpack offline (format.md 12). Validated, marked local_import."""
@@ -416,11 +473,17 @@ INDEX_HTML = """<!doctype html><html><head><meta charset=utf8><meta name=viewpor
 <label>Override text<input id=ov></label>
 <div class=row><button onclick="cmd('override_apply')">Apply override</button></div>
 </div>
+<div class=group><div class=grouptitle>Keypad entry</div>
+<label>Entry mode<select id=kpmode><option value=code>Mode 1 — destination code</option><option value=service_dest>Mode 2 — service no + dest no</option></select></label>
+<div class=hint>Mode 2: type service number + ENT, then destination number + ENT (e.g. 0002 ENT 0003). Fields fill from the right, blanks are 0.</div>
+<div class=row><button onclick="saveKeypad()">Save entry mode</button></div>
+<div class=hint id=keypadmsg></div></div>
 <div class=group><div class=grouptitle>Bus identity</div>
 <label>Unit name (bus-1, bus-2…)<input id=unit maxlength=32></label>
 <div class=row><button onclick="setUnit()">Apply + reboot</button><button onclick="audioTest()">Test audio</button></div>
 <div class=hint id=unitmsg></div></div>
 <script>fetch('/api/identity').then(r=>r.json()).then(j=>{if(j.unit)document.getElementById('unit').value=j.unit;}).catch(()=>{})</script>
+<script>fetch('/api/keypad').then(r=>r.json()).then(j=>{if(j.entry_mode)document.getElementById('kpmode').value=j.entry_mode;}).catch(()=>{})</script>
 <div class=group><div class=grouptitle>Software update</div>
 <div class=row><button onclick="checkUpdate()">Check for update</button></div>
 <div class=hint id=updatemsg></div></div>
@@ -437,6 +500,11 @@ document.getElementById('unitmsg').textContent='applying…';
 const r=await fetch('/api/identity',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({unit:u})});
 const j=await r.json().catch(()=>({}));
 document.getElementById('unitmsg').textContent=r.ok?('unit '+j.unit+' applied - rebooting, rejoin the AP in ~1 min'):('failed: '+(j.detail||r.status))}
+async function saveKeypad(){const m=document.getElementById('kpmode').value;
+document.getElementById('keypadmsg').textContent='saving…';
+const r=await fetch('/api/keypad',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({entry_mode:m})});
+const j=await r.json().catch(()=>({}));
+document.getElementById('keypadmsg').textContent=r.ok?('entry mode saved: '+(j.entry_mode==='service_dest'?'mode 2 (service + dest no)':'mode 1 (destination code)')):('failed: '+(j.detail||r.status))}
 async function audioTest(){const r=await fetch('/api/audio-test',{method:'POST'});const j=await r.json().catch(()=>({}));
 alert(r.ok?(j.played?('chime played on '+j.device):('silent: '+(j.reason||'no output'))):('failed: '+(j.detail||r.status)))}
 async function checkUpdate(){document.getElementById('updatemsg').textContent='checking…';

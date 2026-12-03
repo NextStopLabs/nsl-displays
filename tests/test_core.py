@@ -101,6 +101,64 @@ def test_invalid_code_changes_nothing(tmp_path):
     assert c.state()["destination_id"] == before
 
 
+def test_service_destination_select(tmp_path):
+    # seed: service "100" -> [Burton (idx 1), Lichfield (idx 2)]
+    c, pid = _core(tmp_path)
+    c.select_program(pid, source="test")
+    st = c.select_service_destination("100", 2, source="test")
+    assert st["service_id"] is not None
+    dest = c.display_snapshot()["destination"]
+    assert dest["name"] == "Lichfield"
+    assert st["stop_id"] is not None  # reset to stop 1
+    # override cleared like select_code
+    c.apply_override("HELD", source="test")
+    c.select_service_destination("100", 1, source="test")
+    assert c.state()["override_text"] is None
+    assert c.display_snapshot()["destination"]["name"] == "Burton"
+
+
+def test_service_destination_zero_padded(tmp_path):
+    c, pid = _core(tmp_path)
+    c.select_program(pid, source="test")
+    # driver types 0100 ENT 0001: padded service number, padded index
+    c.select_service_destination("0100", "0001", source="test")
+    assert c.display_snapshot()["destination"]["name"] == "Burton"
+    # unpadded works too
+    c.select_service_destination("100", "2", source="test")
+    assert c.display_snapshot()["destination"]["name"] == "Lichfield"
+
+
+def test_service_destination_invalid(tmp_path):
+    c, pid = _core(tmp_path)
+    c.select_program(pid, source="test")
+    c.select_service_destination("100", 1, source="test")
+    before = c.state()["destination_id"]
+    for bad in (("999", 1), ("100", 0), ("100", 99), ("100", "0000"),
+                ("100", "xx"), ("", 1)):
+        try:
+            c.select_service_destination(*bad, source="test")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"expected ValueError for {bad}")
+    assert c.state()["destination_id"] == before
+
+
+def test_apply_command_service_destination(tmp_path):
+    c, pid = _core(tmp_path)
+    c.apply_command({"command": "select_program", "program_id": pid}, source="test")
+    c.apply_command({"command": "service_destination", "service_number": "0100",
+                     "dest_index": "0002"}, source="test")
+    assert c.display_snapshot()["destination"]["name"] == "Lichfield"
+    try:
+        c.apply_command({"command": "service_destination", "service_number": "0100",
+                         "dest_index": 9}, source="test")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("expected ValueError for bad index")
+
+
 def test_apply_command_dispatch(tmp_path):
     c, pid = _core(tmp_path)
     c.apply_command({"command": "select_program", "program_id": pid}, source="test")
