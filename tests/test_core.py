@@ -101,40 +101,82 @@ def test_invalid_code_changes_nothing(tmp_path):
     assert c.state()["destination_id"] == before
 
 
+def _core_two_services(tmp_path):
+    """Program with non-numeric service numbers: rail (#1) + X1 (#2)."""
+    import sqlite3
+    from nslprog import ProgramBuilder
+    base = str(tmp_path / "nsl2")
+    os.makedirs(base, exist_ok=True)
+    db = os.path.join(base, "controller.db")
+    init_controller_db(db)
+    prog = os.path.join(base, "programs")
+    b = ProgramBuilder(program_id="prog-rail", program_name="Rail + X1")
+    b.add_display("front", 240, 40, 0)
+    s1 = b.add_service("rail", "Rail replacement", 0)
+    s2 = b.add_service("X1", "Express", 1)
+    d1 = b.add_destination(s1, "90000001", "Station A", "Via", "STATION A", None, 0)
+    b.add_stop(d1, 1, "Stop A1")
+    d2 = b.add_destination(s2, "90000002", "Town", "", "TOWN", None, 0)
+    d3 = b.add_destination(s2, "90000003", "City", "", "CITY", None, 1)
+    b.add_stop(d2, 1, "Stop X1")
+    b.add_stop(d3, 1, "Stop X2")
+    p = str(tmp_path / "two.nslprog")
+    b.build(p, 1)
+    dest = os.path.join(prog, "prog-rail", "1.nslprog")
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    import shutil
+    shutil.copy(p, dest)
+    con = sqlite3.connect(db)
+    import datetime
+    con.execute("INSERT OR REPLACE INTO installed_programs VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                ("prog-rail", 1, "Rail + X1", "x", "y", dest, 10, "active", "portal",
+                 datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), None))
+    con.commit()
+    con.close()
+    return Core(db, prog)
+
+
 def test_service_destination_select(tmp_path):
-    # seed: service "100" -> [Burton (idx 1), Lichfield (idx 2)]
+    # seed: service "100" (#1) -> [Burton (idx 1), Lichfield (idx 2)]
     c, pid = _core(tmp_path)
     c.select_program(pid, source="test")
-    st = c.select_service_destination("100", 2, source="test")
+    st = c.select_service_destination(1, 2, source="test")
     assert st["service_id"] is not None
     dest = c.display_snapshot()["destination"]
     assert dest["name"] == "Lichfield"
     assert st["stop_id"] is not None  # reset to stop 1
     # override cleared like select_code
     c.apply_override("HELD", source="test")
-    c.select_service_destination("100", 1, source="test")
+    c.select_service_destination("0001", "0001", source="test")  # zero-filled strings
     assert c.state()["override_text"] is None
     assert c.display_snapshot()["destination"]["name"] == "Burton"
 
 
-def test_service_destination_zero_padded(tmp_path):
-    c, pid = _core(tmp_path)
-    c.select_program(pid, source="test")
-    # driver types 0100 ENT 0001: padded service number, padded index
-    c.select_service_destination("0100", "0001", source="test")
-    assert c.display_snapshot()["destination"]["name"] == "Burton"
-    # unpadded works too
-    c.select_service_destination("100", "2", source="test")
-    assert c.display_snapshot()["destination"]["name"] == "Lichfield"
+def test_service_destination_non_numeric_services(tmp_path):
+    # services rail (#1) and X1 (#2) can't be typed by number: index works
+    c = _core_two_services(tmp_path)
+    c.select_program("prog-rail", source="test")
+    assert c.count_services() == 2
+    c.select_service_destination(2, 2, source="test")
+    snap = c.display_snapshot()
+    assert snap["service"]["number"] == "X1"
+    assert snap["destination"]["name"] == "City"
+    c.select_service_destination(1, 1, source="test")
+    snap = c.display_snapshot()
+    assert snap["service"]["number"] == "rail"
+    assert snap["destination"]["name"] == "Station A"
+    # legacy number fallback still resolves
+    c.select_service_destination("X1", 1, source="test")
+    assert c.display_snapshot()["destination"]["name"] == "Town"
 
 
 def test_service_destination_invalid(tmp_path):
     c, pid = _core(tmp_path)
     c.select_program(pid, source="test")
-    c.select_service_destination("100", 1, source="test")
+    c.select_service_destination(1, 1, source="test")
     before = c.state()["destination_id"]
-    for bad in (("999", 1), ("100", 0), ("100", 99), ("100", "0000"),
-                ("100", "xx"), ("", 1)):
+    for bad in ((99, 1), (1, 0), (1, 99), (1, "0000"),
+                (1, "xx"), (0, 1), ("", 1), ("nosuch", 1)):
         try:
             c.select_service_destination(*bad, source="test")
         except ValueError:
@@ -147,11 +189,11 @@ def test_service_destination_invalid(tmp_path):
 def test_apply_command_service_destination(tmp_path):
     c, pid = _core(tmp_path)
     c.apply_command({"command": "select_program", "program_id": pid}, source="test")
-    c.apply_command({"command": "service_destination", "service_number": "0100",
+    c.apply_command({"command": "service_destination", "service_index": 1,
                      "dest_index": "0002"}, source="test")
     assert c.display_snapshot()["destination"]["name"] == "Lichfield"
     try:
-        c.apply_command({"command": "service_destination", "service_number": "0100",
+        c.apply_command({"command": "service_destination", "service_index": 1,
                          "dest_index": 9}, source="test")
     except ValueError:
         pass

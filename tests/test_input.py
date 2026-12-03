@@ -65,13 +65,14 @@ def test_service_dest_two_stage_enter():
     ev = k.press("KEY_2")
     assert ev["kind"] == "digit" and ev["field"] == "0002" and ev["stage"] == "service"
     ev = k.press("KEY_ENTER")
-    assert ev["kind"] == "service" and ev["service_number"] == "0002"
+    assert ev["kind"] == "service" and ev["service_index"] == 2
     assert ev["stage"] == "dest" and k.field() == "0000"
+    assert k.service_index == 2
     ev = k.press("KEY_3")
     assert ev["kind"] == "digit" and ev["field"] == "0003"
     ev = k.press("KEY_ENTER")
     assert ev["kind"] == "select"
-    assert ev["service_number"] == "0002" and ev["dest_index"] == 3
+    assert ev["service_index"] == 2 and ev["dest_index"] == 3
 
 
 def test_service_dest_auto_commit_at_four():
@@ -80,12 +81,13 @@ def test_service_dest_auto_commit_at_four():
         ev = k.press(f"KEY_{d}")
         assert ev["kind"] == "digit"
     ev = k.press("KEY_2")
-    assert ev["kind"] == "service" and ev["service_number"] == "0002"
+    assert ev["kind"] == "service" and ev["service_index"] == 2
     for d in "000":
         ev = k.press(f"KEY_{d}")
         assert ev["kind"] == "digit"
     ev = k.press("KEY_3")
     assert ev["kind"] == "select" and ev["dest_index"] == 3
+    assert ev["service_index"] == 2
 
 
 def test_service_dest_back_and_timeout():
@@ -95,14 +97,14 @@ def test_service_dest_back_and_timeout():
     assert k.stage == "dest"
     ev = k.press("KEY_ESC")  # X steps back to service stage
     assert ev["kind"] == "clear" and ev["stage"] == "service"
-    assert k.service_number == "" and k.field() == "0000"
+    assert k.service_index == 0 and k.field() == "0000"
     k.press("KEY_1")
     k.press("KEY_ENTER")
     assert k.stage == "dest"
     import time
     time.sleep(0.01)
     ev = k.press("KEY_5")  # timeout: full reset to service stage
-    assert k.stage == "service" and k.service_number == ""
+    assert k.stage == "service" and k.service_index == 0
     assert ev["stage"] == "service" and ev["field"] == "0005"
 
 

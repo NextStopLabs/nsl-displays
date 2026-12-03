@@ -545,7 +545,7 @@
   <div class="hint" id="hint">D = type code · ▲▼ = services · ENT = select</div>
 
 <script>
-const state = { services: [], current: {}, mode: "view", selSvc: 0, selDest: 0, code: [], codeError: "", listError: "", selAdmin: 0, adminMsg: "", programs: [], selProg: 0, seq: [], railFrom: null, railTo: null, railBuf: "", railMatches: [], railSel: 0, railTap: null, entryMode: "code", entryStage: "svc", svcNumber: "", svcCount: 0 };
+const state = { services: [], current: {}, mode: "view", selSvc: 0, selDest: 0, code: [], codeError: "", listError: "", selAdmin: 0, adminMsg: "", programs: [], selProg: 0, seq: [], railFrom: null, railTo: null, railBuf: "", railMatches: [], railSel: 0, railTap: null, entryMode: "code", entryStage: "svc", svcNumber: "", svcCount: 0, svcId: "" };
 const MAX_CODE = 4;
 const LIST_ROWS = 4;
 const screen = document.getElementById("screen");
@@ -731,23 +731,62 @@ function paintKeys() {
     b.classList.toggle("amber", active.has(k));
   });
 }
-/* Mode-2 code screens (entryMode 'service_dest'): two fixed-width stages.
-   Stage 1 locks the service number, stage 2 the destination index inside
-   it. Fields fill from the right with blanks assumed 0 ('2' -> '0002'). */
+/* Mode-2 code screens (entryMode 'service_dest'): two fixed-width stages
+   with live option lists. Fields fill from the right with blanks assumed 0
+   ('2' -> '0002'). Typing highlights the matching row; ENT confirms.
+   Both stages count by position order, so non-numeric service numbers
+   (rail, X1) work: stage 1 is the service index, stage 2 the dest index. */
+function posKey(r) {
+  const p = (r && r.position !== undefined && r.position !== null) ? Number(r.position) : 0;
+  return Number.isFinite(p) ? p : 0;
+}
+function svcOrdered() {
+  return [...(state.services || [])].sort((a, b) => posKey(a) - posKey(b));
+}
+function destOrdered(svc) {
+  return [...((svc && svc.destinations) || [])].sort((a, b) => posKey(a) - posKey(b));
+}
+function lockedService() {
+  const list = state.services || [];
+  return list.find(s => s.id === state.svcId) || findService(state.svcNumber) || null;
+}
 function renderSvcCode(code) {
   const field = fmtEntry(state.code);
+  const err = `<span class="small err">${state.codeError ? esc(state.codeError) : "&nbsp;"}</span>`;
   if (state.entryStage === "svc") {
+    const m = svcOrdered();
+    const idx = parseInt(field, 10);
+    const exact = (idx >= 1 && idx <= m.length) ? idx - 1 : -1;
+    const n = Math.min(3, m.length);
+    const a = Math.max(0, Math.min(exact >= 0 ? exact - 1 : 0, m.length - n));
+    let h = "";
+    for (let i = a; i < a + n; i++) {
+      h += `<div class="item ${i===exact?"sel":""}"><span>${i===exact?">":" "}</span><span>${esc((i + 1) + " " + String(m[i].number || "") + " " + (m[i].name || ""))}</span></div>`;
+    }
     screen.innerHTML = `<div class="hv-flex">
-      <div class="line"><span class="small dim">CURRENT</span><span class="small">SERVICE NO</span></div>
-      <div class="line"><span class="big">${esc(code)}</span><span class="entry">${field}</span></div>
-      <div class="line"><span class="small err">${state.codeError ? esc(state.codeError) : "&nbsp;"}</span></div>
+      <div class="line"><span class="small dim">SERVICES</span><span class="small">SVC NO</span></div>
+      <div class="list">${h || `<div class="item"><span>&nbsp;</span><span>${(state.services || []).length ? "NONE" : "LOADING…"}</span></div>`}</div>
+      <div class="line">${err}<span class="entry">${field}</span></div>
     </div>`;
     hint.textContent = "Type service no · ENT = next · X = cancel";
   } else {
+    const svc = lockedService();
+    const dests = destOrdered(svc);
+    const idx = parseInt(field, 10);
+    const sel = (idx >= 1 && idx <= dests.length) ? idx - 1 : -1;
+    const n = Math.min(3, dests.length);
+    const a = Math.max(0, Math.min(sel >= 0 ? sel - 1 : 0, dests.length - n));
+    let h = "";
+    for (let i = a; i < a + n; i++) {
+      h += `<div class="item ${i===sel?"sel":""}"><span>${i===sel?">":" "}</span><span>${esc((i + 1) + " " + (dests[i].name || ""))}</span></div>`;
+    }
+    if (!dests.length) {
+      h = `<div class="item"><span>&nbsp;</span><span>${esc(state.svcCount ? state.svcCount + " DESTS" : code)}</span></div>`;
+    }
     screen.innerHTML = `<div class="hv-flex">
       <div class="line"><span class="small dim">SVC ${esc(state.svcNumber)}</span><span class="small">DEST NO</span></div>
-      <div class="line"><span class="big">${esc(state.svcCount ? state.svcCount + " DESTS" : code)}</span><span class="entry">${field}</span></div>
-      <div class="line"><span class="small err">${state.codeError ? esc(state.codeError) : "&nbsp;"}</span></div>
+      <div class="list">${h}</div>
+      <div class="line">${err}<span class="entry">${field}</span></div>
     </div>`;
     hint.textContent = "Type dest no · ENT = select · X = back";
   }
@@ -875,7 +914,7 @@ function renderScreen() {
 /* ---------- actions (logic unchanged) ---------- */
 function enterCode() {
   state.mode = "code"; state.code = []; state.codeError = "";
-  state.entryStage = "svc"; state.svcNumber = ""; state.svcCount = 0;
+  state.entryStage = "svc"; state.svcNumber = ""; state.svcCount = 0; state.svcId = "";
   render();
 }
 function enterInsert() {
@@ -1014,7 +1053,7 @@ async function cancelCode() {
   if (state.mode === "code" || state.mode === "insert" || state.mode === "depart") {
     // mode-2 dest stage: X steps back to the service stage
     if (state.mode === "code" && state.entryMode === "service_dest" && state.entryStage === "dest") {
-      state.entryStage = "svc"; state.code = []; state.svcNumber = ""; state.svcCount = 0;
+      state.entryStage = "svc"; state.code = []; state.svcNumber = ""; state.svcCount = 0; state.svcId = "";
       state.codeError = ""; render(); return;
     }
     state.mode = "view"; state.codeError = ""; render(); return;
@@ -1024,19 +1063,23 @@ async function cancelCode() {
   if (state.mode === "destinations") { state.mode = "services"; state.listError = ""; render(); return; }
   if (state.mode === "services") { state.mode = "view"; render(); }
 }
-/* Mode-2 confirm: stage 1 locks the service number (zero-padded match),
+/* Mode-2 confirm: stage 1 locks the Nth service (position order),
    stage 2 selects the Nth destination inside it. Server re-validates. */
 async function confirmSvcCode() {
-  const typed = fmtEntry(state.code);
+  const typed = state.code.join("");
+  if (!typed) return;  // ENT on empty field: nothing to submit
   if (state.entryStage === "svc") {
-    const svc = findService(state.code.join("") || typed);
+    const m = svcOrdered();
+    const idx = parseInt(typed.padStart(4, "0"), 10);
+    const svc = (idx >= 1 && idx <= m.length) ? m[idx - 1] : null;
     if (!svc) {
       // services list may not have loaded yet: let the server decide on ENT
       if ((state.services || []).length) {
         state.codeError = "NOT FOUND"; buzz([35, 40, 35]); render(); return;
       }
     }
-    state.svcNumber = typed;
+    state.svcId = svc ? svc.id : "";
+    state.svcNumber = svc ? String(svc.number || "").padStart(4, "0") : typed.padStart(4, "0");
     state.svcCount = svc ? (svc.destinations || []).length : 0;
     state.entryStage = "dest"; state.code = []; state.codeError = ""; render();
     return;
@@ -1046,10 +1089,16 @@ async function confirmSvcCode() {
   if (state.svcCount && idx > state.svcCount) {
     state.codeError = "NOT FOUND"; buzz([35, 40, 35]); render(); return;
   }
+  const svc = lockedService();
+  const ordered = svcOrdered();
+  const sidx = svc ? ordered.findIndex(s => s.id === svc.id) + 1 : 0;
+  const body = sidx >= 1
+    ? {command:"service_destination", service_index: sidx, dest_index: idx}
+    : {command:"service_destination", service_number: state.svcNumber, dest_index: idx};
   try {
-    await api("/api/command", {command:"service_destination", service_number: state.svcNumber, dest_index: idx});
+    await api("/api/command", body);
     state.mode = "view"; state.code = []; state.codeError = "";
-    state.entryStage = "svc"; state.svcNumber = ""; state.svcCount = 0;
+    state.entryStage = "svc"; state.svcNumber = ""; state.svcCount = 0; state.svcId = "";
     await refresh();
   } catch(e) {
     state.codeError = "NOT FOUND"; buzz([35, 40, 35]); render();

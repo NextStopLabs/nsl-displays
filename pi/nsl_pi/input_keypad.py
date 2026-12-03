@@ -109,7 +109,7 @@ DEFAULT_MAP = {
 
 
 ENTRY_MODES = ("code", "service_dest")
-# Fixed width of one service_dest stage (service number / dest number).
+# Fixed width of one service_dest stage (service index / dest index).
 # Typed digits fill from the right; blanks to the left are assumed 0.
 STAGE_WIDTH = 4
 
@@ -120,11 +120,11 @@ class KeypadEntry:
     Mode 'code' (default): 1-8 digit destination code. Auto-selects at 8
     digits (max length), or on Enter for shorter codes.
 
-    Mode 'service_dest': two 4-char stages. Stage 1 takes the service
-    number, Enter commits it (locked, zero-padded: '2' -> '0002'); stage 2
-    takes the 1-based destination index inside that service, Enter selects.
-    With auto_select each stage commits at 4 digits, so 0002 ENT 0003 works
-    digit-only too. Timeout or clear-all in stage 2 drops back to stage 1;
+    Mode 'service_dest': two 4-char stages. Stage 1 takes the 1-based
+    SERVICE INDEX (position order, so non-numeric numbers like rail/X1
+    work), Enter locks it; stage 2 takes the 1-based destination index
+    inside that service, Enter selects. With auto_select each stage commits
+    at 4 digits. Timeout or clear-all in stage 2 drops back to stage 1;
     X in stage 1 clears the field.
     """
 
@@ -135,13 +135,13 @@ class KeypadEntry:
         self.timeout_ms = timeout_ms
         self.entry_mode = entry_mode if entry_mode in ENTRY_MODES else "code"
         self.stage = "service"  # service_dest only: 'service' | 'dest'
-        self.service_number = ""  # locked stage-1 value, zero-padded
+        self.service_index = 0  # locked stage-1 value
         self._last = time.monotonic()
 
     def reset(self) -> None:
         self.buf = ""
         self.stage = "service"
-        self.service_number = ""
+        self.service_index = 0
 
     def field(self) -> str:
         """Display string for the current field.
@@ -153,23 +153,32 @@ class KeypadEntry:
             return (self.buf or "").rjust(STAGE_WIDTH, "0")
         return self.buf
 
+    @staticmethod
+    def _stage_int(pad: str) -> int:
+        try:
+            return int(pad)
+        except ValueError:
+            return 0
+
     def _commit_stage(self) -> dict:
         pad = (self.buf or "").rjust(STAGE_WIDTH, "0")
         if self.stage == "service":
-            self.service_number = pad
+            idx = self._stage_int(pad)
+            if idx < 1:
+                self.reset()
+                return {"kind": "invalid", "reason": "service_index", "buf": "",
+                        "stage": self.stage}
+            self.service_index = idx
             self.stage = "dest"
             self.buf = ""
-            return {"kind": "service", "service_number": pad, "buf": "",
+            return {"kind": "service", "service_index": idx, "buf": "",
                     "stage": self.stage, "field": self.field()}
-        try:
-            idx = int(pad)
-        except ValueError:
-            idx = 0
+        idx = self._stage_int(pad)
         if idx < 1:
             self.reset()
             return {"kind": "invalid", "reason": "dest_number", "buf": "",
                     "stage": self.stage}
-        sel = {"kind": "select", "service_number": self.service_number,
+        sel = {"kind": "select", "service_index": self.service_index,
                "dest_index": idx, "buf": ""}
         self.reset()
         return sel
@@ -192,7 +201,7 @@ class KeypadEntry:
                     return self._commit_stage()
                 return {"kind": "digit", "buf": self.buf, "stage": self.stage,
                         "field": self.field(),
-                        "service_number": self.service_number}
+                        "service_index": self.service_index}
             if len(self.buf) < 8:
                 self.buf += cfg.get("digit", "")
             if self.auto_select and len(self.buf) == 8:
@@ -206,7 +215,7 @@ class KeypadEntry:
                     return self._commit_stage()
                 return {"kind": "enter", "buf": self.buf, "stage": self.stage,
                         "field": self.field(),
-                        "service_number": self.service_number}
+                        "service_index": self.service_index}
             # Enter confirms any 1-8 digit code (short codes never auto-select).
             if self.buf and len(self.buf) <= 8:
                 code, self.buf = self.buf, ""
@@ -217,19 +226,19 @@ class KeypadEntry:
             out = {"kind": "clear", "buf": self.buf}
             if self.entry_mode == "service_dest":
                 out.update({"stage": self.stage, "field": self.field(),
-                            "service_number": self.service_number})
+                            "service_index": self.service_index})
             return out
         if role == "clear_all":
             if self.entry_mode == "service_dest" and self.stage == "dest":
                 # X steps back to the service stage (keeps nothing).
                 self.reset()
                 return {"kind": "clear", "buf": "", "stage": self.stage,
-                        "field": self.field(), "service_number": ""}
+                        "field": self.field(), "service_index": 0}
             self.buf = ""
             out = {"kind": "clear", "buf": self.buf}
             if self.entry_mode == "service_dest":
                 out.update({"stage": self.stage, "field": self.field(),
-                            "service_number": self.service_number})
+                            "service_index": self.service_index})
             return out
         if role == "action":
             return {"kind": "action", "action": cfg.get("action"), "param": cfg.get("action_param"), "buf": self.buf}

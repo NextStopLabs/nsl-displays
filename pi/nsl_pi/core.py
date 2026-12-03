@@ -803,26 +803,62 @@ class Core:
         finally:
             pc.close()
 
-    def select_service_destination(self, service_number: str | int, dest_index: str | int,
-                                   source: str = "keypad", user_id: str | None = None) -> dict:
-        """Mode-two selection: service number + 1-based destination index.
-
-        Index runs over the service's destinations in position order, so the
-        driver types e.g. 0002 ENT 0003 for the 3rd destination of service 2.
-        Same activation semantics as select_code: stop 1, override cleared.
-        """
-        svc = self.resolve_service_number(service_number)
-        if svc is None:
-            raise ValueError("INVALID")
-        try:
-            idx = int(str(dest_index or "").strip())
-        except (TypeError, ValueError):
-            raise ValueError("INVALID")
+    def count_services(self) -> int:
+        """Number of services in the ACTIVE program (0 when none)."""
         st = self.state()
+        if not st["program_id"]:
+            return 0
+        pc = self._open_prog(st["program_id"], st["program_version"])
+        if pc is None:
+            return 0
+        try:
+            row = pc.execute("SELECT COUNT(*) AS n FROM services").fetchone()
+            return int(row["n"] or 0)
+        finally:
+            pc.close()
+
+    def select_service_destination(self, service_ref: str | int, dest_index: str | int,
+                                   source: str = "keypad", user_id: str | None = None) -> dict:
+        """Mode-two selection: 1-based service index + 1-based destination index.
+
+        Both count in position order, so non-numeric service numbers (``rail``,
+        ``X1``) work: the driver types e.g. 0002 ENT 0003 for the 3rd
+        destination of the 2nd service. A service NUMBER (exact or zero-padded)
+        is still accepted as a fallback when it doesn't parse as an in-range
+        index. Same activation semantics as select_code: stop 1, override cleared.
+        """
+        st = self.state()
+        if not st["program_id"]:
+            raise ValueError("INVALID")
         pc = self._open_prog(st["program_id"], st["program_version"])
         if pc is None:
             raise ValueError("INVALID")
         try:
+            try:
+                sidx = int(str(service_ref or "").strip())
+            except (TypeError, ValueError):
+                sidx = 0
+            svcs = list(pc.execute("SELECT * FROM services ORDER BY position").fetchall())
+            svc = svcs[sidx - 1] if 1 <= sidx <= len(svcs) else None
+            if svc is None:
+                # fallback: service number (exact, else zero-padded to 4)
+                want = str(service_ref or "").strip()
+                for r in svcs:
+                    if str(r["number"] or "") == want:
+                        svc = r
+                        break
+                if svc is None and want:
+                    padded = want.rjust(self.ENTRY_STAGE_WIDTH, "0")
+                    for r in svcs:
+                        if str(r["number"] or "").rjust(self.ENTRY_STAGE_WIDTH, "0") == padded:
+                            svc = r
+                            break
+            if svc is None:
+                raise ValueError("INVALID")
+            try:
+                idx = int(str(dest_index or "").strip())
+            except (TypeError, ValueError):
+                raise ValueError("INVALID")
             dests = list(pc.execute("SELECT * FROM destinations WHERE service_id=? ORDER BY position",
                                     (svc["id"],)).fetchall())
             if not 1 <= idx <= len(dests):
@@ -834,7 +870,7 @@ class Core:
                 "UPDATE state SET service_id=?, destination_id=?, stop_id=?, override_text=NULL, override_set_at=NULL, insert_destination_id=NULL, rail_from_stop_id=NULL, rail_to_stop_id=NULL, depart_time=NULL, depart_mins=NULL, depart_expires_at=NULL, updated_at=? WHERE id=1",
                 (dest["service_id"], dest["id"], stop["id"] if stop else None, _utcnow()))
             self._reset_rotation()
-            self._log(source, f"service_destination {svc.get('number')}#{idx}", user_id)
+            self._log(source, f"service_destination {svc['number']}#{idx}", user_id)
             self._con.commit()
         finally:
             pc.close()
@@ -897,6 +933,7 @@ class Core:
                     "id": svc["id"],
                     "number": svc.get("number") or "",
                     "name": svc.get("description") or svc.get("name") or "",
+                    "position": svc["position"] if "position" in svc.keys() else 0,
                     "destinations": dests,
                 })
             services.sort(key=lambda s: _num_key(s["number"]))
@@ -1096,7 +1133,8 @@ class Core:
         if action == "select_code":
             return self.select_code(cmd.get("code", ""), source=source, user_id=user_id)
         if action == "service_destination":
-            return self.select_service_destination(cmd.get("service_number", ""), cmd.get("dest_index", cmd.get("destination_number", "")),
+            ref = cmd.get("service_index", cmd.get("service_number", ""))
+            return self.select_service_destination(ref, cmd.get("dest_index", cmd.get("destination_number", "")),
                                                    source=source, user_id=user_id)
         if action == "select_destination":
             return self.select_destination(cmd.get("destination_id", ""), source=source, user_id=user_id)

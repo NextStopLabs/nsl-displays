@@ -325,23 +325,23 @@ def main():
                 evt = entry.press(name)
                 kind = evt.get("kind")
                 if kind == "service":
-                    # Stage 1 locked: validate the service number now so a
+                    # Stage 1 locked: validate the service index now so a
                     # bad number fails fast instead of waiting for stage 2.
                     try:
-                        if core.resolve_service_number(evt.get("service_number", "")) is None:
+                        if not 1 <= int(evt.get("service_index", 0)) <= core.count_services():
                             raise ValueError("INVALID")
-                        print(f"nsl-input: service {evt.get('service_number')} locked, enter dest", flush=True)
+                        print(f"nsl-input: service #{evt.get('service_index')} locked, enter dest", flush=True)
                     except Exception as e:
                         entry.reset()
-                        print(f"nsl-input: service {evt.get('service_number')} rejected ({e})", flush=True)
-                elif kind == "select" and evt.get("service_number"):
+                        print(f"nsl-input: service #{evt.get('service_index')} rejected ({e})", flush=True)
+                elif kind == "select" and evt.get("service_index"):
                     try:
-                        core.select_service_destination(evt["service_number"], evt["dest_index"],
+                        core.select_service_destination(evt["service_index"], evt["dest_index"],
                                                         source="keypad")
-                        print(f"nsl-input: service {evt['service_number']} dest #{evt['dest_index']} selected",
+                        print(f"nsl-input: service #{evt['service_index']} dest #{evt['dest_index']} selected",
                               flush=True)
                     except Exception as e:
-                        print(f"nsl-input: service {evt.get('service_number')} dest #{evt.get('dest_index')} rejected ({e})",
+                        print(f"nsl-input: service #{evt.get('service_index')} dest #{evt.get('dest_index')} rejected ({e})",
                               flush=True)
                     entry.reset()
                 elif kind == "invalid":
