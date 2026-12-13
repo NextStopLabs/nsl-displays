@@ -131,17 +131,26 @@ def _refresh_fonts(slot: str):
 
     fonts_dir() prefers /var/lib/nsl/fonts when it exists, so without this
     a release carrying updated fonts would still render with stale ones.
-    Best-effort: failures must not fail the activation.
+    Preserves subfolder groups. Best-effort: failures must not fail the
+    activation.
     """
     try:
         src_dir = os.path.join(slot, "HANOVERFONTS")
-        names = [n for n in os.listdir(src_dir) if n.endswith(".Fnt")]
-        if not names:
-            return
         dst_dir = "/var/lib/nsl/fonts"
         os.makedirs(dst_dir, exist_ok=True)
-        for n in names:
-            shutil.copy(os.path.join(src_dir, n), os.path.join(dst_dir, n))
+        copied = 0
+        for root, _dirs, files in os.walk(src_dir):
+            names = [n for n in files if n.endswith(".Fnt")]
+            if not names:
+                continue
+            rel = os.path.relpath(root, src_dir)
+            target = dst_dir if rel == "." else os.path.join(dst_dir, rel)
+            os.makedirs(target, exist_ok=True)
+            for n in names:
+                shutil.copy(os.path.join(root, n), os.path.join(target, n))
+                copied += 1
+        if not copied:
+            return
     except Exception:
         pass
 

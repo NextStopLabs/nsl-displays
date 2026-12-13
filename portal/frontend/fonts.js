@@ -42,7 +42,7 @@
       // failures retry with backoff instead of sticking on "loading…"
       const fetchOne = async (fid) => {
         for (let t = 0; ; t++) {
-          try { S.detail[fid] = await api("/api/fonts/" + encodeURIComponent(fid)); break; }
+          try { S.detail[fid] = await api("/api/fonts/" + String(fid).split("/").map(encodeURIComponent).join("/")); break; }
           catch (e) {
             if (t >= 4) { S.detail[fid] = { error: true }; break; }
             await new Promise((r2) => setTimeout(r2, 1000 * (t + 1)));
@@ -69,12 +69,52 @@
   function rows() {
     let list = S.fonts.slice();
     if ($("ft-full") && $("ft-full").checked) list = list.filter((f) => (f.coverage || 0) >= 95);
-    if (S.filter) list = list.filter((f) => (f.id + " " + (f.name || "")).toLowerCase().includes(S.filter));
+    if (S.filter) {
+      const q = S.filter;
+      list = list.filter((f) => ((f.id || "") + " " + (f.name || "") + " " + (f.group || "")).toLowerCase().includes(q));
+    }
     const byH = (a, b) => (a.height - b.height) || (a.id < b.id ? -1 : 1);
     if (S.sort === "name") list.sort((a, b) => (a.id < b.id ? -1 : 1));
     else if (S.sort === "coverage") list.sort((a, b) => (b.coverage || 0) - (a.coverage || 0) || byH(a, b));
     else list.sort(byH);
     return list;
+  }
+
+  function fontRow(f) {
+    return `<div class="group" data-font="${esc(f.id)}" style="cursor:pointer;margin:6px 0" title="Click to copy ${esc(f.id)}">
+        <b>${esc(f.stem || f.name || f.id)}</b> <span class="hint">${esc(f.id)} · ${f.height}px · ${f.coverage || 0}/95 ASCII · ${f.glyphs || 0} glyphs</span>
+        <span style="float:right"><button class="tool" data-edit="${esc(f.id)}">Edit</button></span>
+        <div><canvas data-cv="${esc(f.id)}" style="background:#000;max-width:100%"></canvas></div>
+      </div>`;
+  }
+
+  function buildTree(list) {
+    const root = { name: "", path: "", children: new Map(), fonts: [] };
+    for (const f of list) {
+      const parts = String(f.group || "").split("/").filter(Boolean);
+      let node = root;
+      let prefix = "";
+      for (const part of parts) {
+        prefix = prefix ? prefix + "/" + part : part;
+        if (!node.children.has(part)) node.children.set(part, { name: part, path: prefix, children: new Map(), fonts: [] });
+        node = node.children.get(part);
+      }
+      node.fonts.push(f);
+    }
+    return root;
+  }
+
+  function renderNode(node, depth) {
+    let h = "";
+    const kids = [...node.children.values()].sort((a, b) => (a.name.toLowerCase() < b.name.toLowerCase() ? -1 : 1));
+    for (const kid of kids) {
+      const total = (function count(n) { let c = n.fonts.length; for (const k of n.children.values()) c += count(k); return c; })(kid);
+      h += `<details open style="margin:6px 0 6px ${depth * 12}px"><summary style="cursor:pointer"><b>${esc(kid.name)}</b> <span class="hint">${total} font(s) · ${esc(kid.path)}</span></summary>`;
+      h += renderNode(kid, depth + 1);
+      h += kid.fonts.map(fontRow).join("");
+      h += `</details>`;
+    }
+    return h;
   }
 
   function paint() {
@@ -85,12 +125,19 @@
     if (built) {
       h += `<div class="group"><div class="grouptitle">Built-in pixel fonts</div><div id="ft-built"></div></div>`;
     }
-    h += list.map((f) =>
-      `<div class="group" data-font="${esc(f.id)}" style="cursor:pointer" title="Click to copy ${esc(f.id)}">
-        <b>${esc(f.id)}</b> <span class="hint">${f.height}px · ${f.coverage || 0}/95 ASCII · ${f.glyphs || 0} glyphs</span>
-        <span style="float:right"><button class="tool" data-edit="${esc(f.id)}">Edit</button></span>
-        <div><canvas data-cv="${esc(f.id)}" style="background:#000;max-width:100%"></canvas></div>
-      </div>`).join("") || `<p class="hint">No fonts match.</p>`;
+    if (!list.length) {
+      h += `<p class="hint">No fonts match.</p>`;
+    } else if (S.filter) {
+      // Flat results while filtering so matches stay visible.
+      h += list.map(fontRow).join("");
+    } else {
+      const tree = buildTree(list);
+      h += `<div class="group"><div class="grouptitle">FONTS</div>`;
+      h += tree.fonts.map(fontRow).join("");
+      h += renderNode(tree, 0);
+      h += `</div>`;
+      if (!tree.children.size && !tree.fonts.length) h += `<p class="hint">No fonts match.</p>`;
+    }
     $("ft-list").innerHTML = h;
     $("ft-list").querySelectorAll("[data-edit]").forEach((b) => b.onclick = (e) => {
       e.stopPropagation();
@@ -107,7 +154,8 @@
   }
 
   function paintOne(fid) {
-    const cv = document.querySelector(`canvas[data-cv="${CSS.escape(fid)}"]`);
+    const sel = 'canvas[data-cv="' + String(fid).replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"]';
+    const cv = document.querySelector(sel);
     if (!cv) return;
     const f = S.detail[fid];
     const H = (typeof LayoutEditor !== "undefined" && LayoutEditor.hanover) || null;

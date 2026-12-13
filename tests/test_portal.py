@@ -239,8 +239,9 @@ def test_hanover_font_endpoints(tmp_path, monkeypatch):
     tok = c.post("/api/auth/signup", data={"email": "f@x.com", "password": "secret123"}).json()["token"]
     H = {"Authorization": f"Bearer {tok}"}
     fonts = c.get("/api/fonts", headers=H).json()["fonts"]
-    assert any(f["id"] == "han-0705C1E1" for f in fonts)
-    g = c.get("/api/fonts/han-0705C1E1", headers=H).json()
+    assert any(f["id"] == "han-Hanover/07px/07x05-Condensed" for f in fonts)
+    assert any(f.get("group") == "Hanover/07px" for f in fonts)
+    g = c.get("/api/fonts/han-Hanover/07px/07x05-Condensed", headers=H).json()
     assert g["height"] == 7 and len(g["glyphs"]) == 224
     assert g["glyphs"]["65"][0] == 3  # advance of 'A'
     assert c.get("/api/fonts/../x", headers=H).status_code in (400, 404)

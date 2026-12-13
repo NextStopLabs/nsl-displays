@@ -26,7 +26,7 @@ def _signup(c, email="ed@x.com"):
 
 
 def _fnt_bytes():
-    with open("HANOVERFONTS/0705C1E1.Fnt", "rb") as f:
+    with open("HANOVERFONTS/Hanover/07px/07x05-Condensed.Fnt", "rb") as f:
         return f.read()
 
 
@@ -34,16 +34,16 @@ def test_font_upload_roundtrip(tmp_path, monkeypatch):
     c = _client(tmp_path, monkeypatch)
     tok, _ = _signup(c)
     H = {"Authorization": f"Bearer {tok}"}
-    r = c.post("/api/fonts", files={"file": ("0705C1E1.Fnt", _fnt_bytes())}, headers=H)
+    r = c.post("/api/fonts", files={"file": ("07x05-Condensed.Fnt", _fnt_bytes())}, headers=H)
     assert r.status_code == 200, r.text
-    assert r.json()["id"] == "han-0705C1E1"
+    assert r.json()["id"] == "han-07x05-Condensed"
     assert r.json()["height"] == 7
     # immediately readable (cache invalidated) and listed
-    r = c.get("/api/fonts/han-0705C1E1", headers=H)
+    r = c.get("/api/fonts/han-07x05-Condensed", headers=H)
     assert r.status_code == 200, r.text
     assert r.json()["height"] == 7 and len(r.json()["glyphs"]) == 224
     ids = [f["id"] for f in c.get("/api/fonts", headers=H).json()["fonts"]]
-    assert "han-0705C1E1" in ids
+    assert "han-07x05-Condensed" in ids
 
 
 def test_font_upload_rejects_garbage(tmp_path, monkeypatch):
@@ -76,5 +76,5 @@ def test_font_upload_needs_editor(tmp_path, monkeypatch):
 
     sig = _hm.new(appmod.JWT_SECRET.encode(), uid.encode(), _h.sha256).hexdigest()[:32]
     VH = {"Authorization": f"Bearer {uid}.{sig}"}
-    r = c.post("/api/fonts", files={"file": ("0705C1E1.Fnt", _fnt_bytes())}, headers=VH)
+    r = c.post("/api/fonts", files={"file": ("07x05-Condensed.Fnt", _fnt_bytes())}, headers=VH)
     assert r.status_code == 403, r.text

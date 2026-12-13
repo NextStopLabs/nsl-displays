@@ -50,11 +50,12 @@ const LayoutEditor = (() => {
     }
     return true;
   }
+  const encFontId = (id) => String(id || "").split("/").map(encodeURIComponent).join("/");
   async function hanFetch(id) {
     const hit = hanCache[id];
     if (hit && !hit.failedAt) return hit;
     if (hanPending[id]) return hanPending[id];
-    hanPending[id] = api(`/api/fonts/${encodeURIComponent(id)}`).then((r) => {
+    hanPending[id] = api(`/api/fonts/${encFontId(id)}`).then((r) => {
       hanCache[id] = r;
       delete hanPending[id];
       return r;
@@ -172,11 +173,11 @@ const LayoutEditor = (() => {
     return { schema: 1, width: w, height: h, background: "#000000", page_seconds: 3,
       override: { mode: "replace", replaces: "dest", hide: [] },
       elements: [
-        { type: "field", field: "num", x: 0, y: 0, w: nw, h: h, font: "han-1912B3E1x2", colour: AMBER,
+        { type: "field", field: "num", x: 0, y: 0, w: nw, h: h, font: "han-Hanover/19px/19x12-Bold-x2", colour: AMBER,
           align: "centre", valign: "middle", scroll: "none", flash_ms: 0, page: 1, show_if: "always", scale: 1, spacing: 1, invert: false },
-        { type: "field", field: "dest", x: nw, y: 0, w: w - nw, h: dh, font: "han-2423B3E1", colour: AMBER,
+        { type: "field", field: "dest", x: nw, y: 0, w: w - nw, h: dh, font: "han-Hanover/24px/24x23-Bold", colour: AMBER,
           align: "centre", valign: "middle", scroll: "if_too_long", flash_ms: 0, page: 1, show_if: "always", scale: 1, spacing: 1, invert: false },
-        { type: "field", field: "via", x: nw, y: dh, w: w - nw, h: h - dh, font: "han-1610N2E1", colour: AMBER,
+        { type: "field", field: "via", x: nw, y: dh, w: w - nw, h: h - dh, font: "han-Hanover/16px/16x10-Narrow", colour: AMBER,
           align: "centre", valign: "middle", scroll: "if_too_long", flash_ms: 0, page: 1, show_if: "has_text", scale: 1, spacing: 1, invert: false } ] };
   }
 
@@ -530,11 +531,18 @@ const LayoutEditor = (() => {
   }
 
   // ---------- properties panel ----------
+  function fontBase(font) {
+    // Basename without any folder prefix: han-Hanover/16px/16x10-N -> 16x10-N.
+    const full = String(font || "").replace(/^han-/, "");
+    const base = full.split("/").pop() || full;
+    return base;
+  }
   function fontSizeKey(font) {
     if (FONTS.includes(font)) return font;
-    // Standard Hanover names begin with the pixel height as two digits.
-    // Non-numeric names (LOGO, movia18, bigbus17...) keep their full id.
-    const m = (font || "").match(/^han-(\d{2})/);
+    // Standard Hanover names begin with the pixel height as two digits
+    // (matched on the basename so grouped ids behave like flat ones).
+    // Non-numeric basenames (e.g. RC) keep their full id.
+    const m = fontBase(font).match(/^(\d{2})/);
     return m ? "han-" + m[1] : (font || "");
   }
   function fontSizeOptions(selectedFont) {
@@ -564,30 +572,43 @@ const LayoutEditor = (() => {
     if (FONTS.includes(size)) {
       return `<option value="${esc(size)}" selected>${esc(size)}</option>`;
     }
-    // For numeric sizes, list every font that starts with that size prefix.
-    // For non-numeric full-id groups, list fonts with the same group key.
+    // For numeric sizes, list every font whose basename starts with that
+    // size prefix (across folders). For non-numeric full-id groups, list
+    // fonts with the same group key.
     const numeric = /^han-\d+$/.test(size);
+    const digits = numeric ? size.replace(/^han-/, "") : "";
     const han = (ed.hanIds || []).filter((f) => typeof f === "string" &&
-      (numeric ? f.startsWith(size) : fontSizeKey(f) === size));
-    const currentStyle = styleSuffix(selectedFont);
+      (numeric ? fontBase(f).startsWith(digits) : fontSizeKey(f) === size));
     return han.map((f) => {
-      const label = styleSuffix(f) || f;
+      const label = styleLabel(f);
       return `<option value="${esc(f)}"${f === selectedFont ? " selected" : ""}>${esc(label)}</option>`;
     }).join("");
   }
   function styleSuffix(font) {
     // For numeric ids return the part after the leading two digits;
-    // for non-numeric ids return the whole stem.
-    const m = font.match(/^han-(\d{2})(.*)$/);
+    // for non-numeric ids return the whole stem (basename).
+    const base = fontBase(font);
+    const m = base.match(/^(\d{2})(.*)$/);
     if (m) return m[2] || font;
-    const stem = font.replace(/^han-/, "");
-    return stem || font;
+    return base || font;
+  }
+  function styleLabel(font) {
+    // Show the folder so same basenames in different groups stay distinct:
+    // Hanover/16px/16x10-N -> "16px/16x10-N" style part.
+    const full = String(font || "").replace(/^han-/, "");
+    const slash = full.lastIndexOf("/");
+    const folder = slash >= 0 ? full.slice(0, slash) : "";
+    const suffix = styleSuffix(font);
+    const shortFolder = folder ? folder.split("/").slice(-2).join("/") : "";
+    if (!suffix || suffix === font) return shortFolder ? `${shortFolder}/${fontBase(font)}` : fontBase(font);
+    return shortFolder ? `${shortFolder}/…${suffix}` : suffix;
   }
   function stylesForSize(size) {
     if (FONTS.includes(size)) return [size];
     const numeric = /^han-\d+$/.test(size);
+    const digits = numeric ? size.replace(/^han-/, "") : "";
     return (ed.hanIds || []).filter((f) => typeof f === "string" &&
-      (numeric ? f.startsWith(size) : fontSizeKey(f) === size));
+      (numeric ? fontBase(f).startsWith(digits) : fontSizeKey(f) === size));
   }
   function renderProps() {
     const box = document.getElementById("lay-props");

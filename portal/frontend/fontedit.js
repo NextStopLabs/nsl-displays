@@ -2,17 +2,18 @@
    Mounted inside the Fonts tab by fonts.js (window.FontEdit.mount). */
 "use strict";
 (function () {
-  const ED = { model: null, code: 65, undo: [], clip: null, isNew: false };
+  const ED = { model: null, code: 65, undo: [], clip: null, isNew: false, brush: "pen" };
   let mountEl = null;
   const $ = (id) => document.getElementById(id);
 
   window.FontEdit = {
-  pure: { blank, fromFntText, toFntText, fromBDF, toBDF, doubleModel },
+  pure: { blank, fromFntText, toFntText, fromBDF, toBDF, doubleModel, resizeModel,
+    lineCells, rectCells, ellipseCells, floodCells },
   mount(el) {
     mountEl = el;
     el.innerHTML = `
     <div class="group"><div class="grouptitle">Font editor (.Fnt / .BDF)</div>
-      <p class="hint">Pick an existing font, start a new one, or import a file. Click squares to draw (drag paints). Advance width is the red line. <b>×2 upscale</b> doubles the loaded font into a new font you can fix up pixel by pixel. Use it then Download or Upload to the portal.</p>
+      <p class="hint">Pick an existing font, start a new one, or import a file. Click squares to draw (drag paints). Advance width is the red line. <b>Pen</b> toggles, <b>right-click</b> erases, <b>Shift+drag</b> draws a straight line. Shape tools preview until you release. <b>×2 upscale</b> doubles the loaded font into a new font you can fix up pixel by pixel. Use it then Download or Upload to the portal.</p>
       <div class="row">
         <div class="col"><label for="fe-src">Existing font</label><select id="fe-src"><option value="">(loading…)</option></select></div>
         <div style="align-self:end" class="row"><button id="fe-load">Load</button><button id="fe-new">New</button><button id="fe-x2" title="Double the loaded font into a new font for manual touch-up">×2 upscale</button>
@@ -21,8 +22,9 @@
       <input id="fe-file" type="file" accept=".Fnt,.fnt,.bdf,.BDF" style="display:none">
       <div class="row">
         <div class="col"><label for="fe-stem">Font name (stem → id han-…)</label><input id="fe-stem"></div>
-        <div style="flex:0 0 100px"><label for="fe-h">Height</label><input id="fe-h" type="number" min="4" max="64" value="19" disabled></div>
-        <div style="flex:0 0 110px"><label for="fe-w">Max width</label><input id="fe-w" type="number" min="1" max="64" value="19" disabled></div>
+        <div class="col"><label for="fe-group">Folder (group, e.g. Hanover/16px)</label><input id="fe-group" placeholder="Hanover/16px"></div>
+        <div style="flex:0 0 100px"><label for="fe-h">Height</label><input id="fe-h" type="number" min="1" max="64" value="19"></div>
+        <div style="flex:0 0 110px"><label for="fe-w">Max width</label><input id="fe-w" type="number" min="1" max="64" value="19"></div>
       </div>
       <div class="row"><div class="col"><label>Glyphs (codes 32–255)</label>
         <div class="row" style="margin-top:0"><button id="fe-f-all" class="tool">All</button><button id="fe-f-ascii" class="tool">ASCII</button><button id="fe-f-ink" class="tool">With ink</button></div>
@@ -33,9 +35,19 @@
           <div class="row"><div class="col"><label for="fe-adv">Advance width <span id="fe-advv"></span></label><input id="fe-adv" type="range" min="0" max="19" value="0"></div></div>
         </div>
         <div class="col"><label>Tools</label>
+          <div class="row" style="margin-top:0">
+            <button id="fe-gprev" class="tool" title="Previous glyph">‹</button><button id="fe-gnext" class="tool" title="Next glyph">›</button>
+            <button id="fe-b-pen" class="tool" title="Pen (toggle paint, shortcut 1)">Pen</button><button id="fe-b-erase" class="tool" title="Eraser (shortcut 2)">Erase</button>
+            <button id="fe-b-line" class="tool" title="Line: drag corner to corner (shortcut 3)">Line</button><button id="fe-b-rect" class="tool" title="Box outline (shortcut 4)">Box</button>
+            <button id="fe-b-frect" class="tool" title="Filled box (shortcut 5)">FillBox</button><button id="fe-b-oval" class="tool" title="Oval outline (shortcut 6)">Oval</button>
+            <button id="fe-b-fill" class="tool" title="Bucket: flood-fill connected area (shortcut 7)">Bucket</button>
+          </div>
           <div class="row">
             <button id="fe-clear" class="tool">Clear</button><button id="fe-fill" class="tool">Fill</button>
-            <button id="fe-inv" class="tool">Invert</button><button id="fe-flip" class="tool">Flip ↔</button>
+            <button id="fe-inv" class="tool">Invert</button><button id="fe-flip" class="tool">Flip ↔</button><button id="fe-flipv" class="tool" title="Flip top↔bottom">Flip ↕</button>
+            <button id="fe-bold" class="tool" title="Thicken 1px right">Bold</button><button id="fe-slant" class="tool" title="Italic slant">Slant</button><button id="fe-center" class="tool" title="Center ink in advance width">Center</button>
+          </div>
+          <div class="row">
             <button id="fe-l" class="tool">←</button><button id="fe-r" class="tool">→</button>
             <button id="fe-u" class="tool">↑</button><button id="fe-d" class="tool">↓</button>
             <button id="fe-copy" class="tool">Copy</button><button id="fe-paste" class="tool">Paste</button>
@@ -58,8 +70,9 @@
     if (!mountEl || !$(`fe-src`)) return false;
     err(""); msg("");
     try {
-      const d = await api("/api/fonts/" + encodeURIComponent(id));
-      ED.model = fromServer(d, id.replace(/^han-/, "")); ED.isNew = false;
+      const d = await api("/api/fonts/" + String(id).split("/").map(encodeURIComponent).join("/"));
+      ED.model = fromServer(d, d.stem || d.name || String(id).replace(/^han-/, "").split("/").pop()); ED.isNew = false;
+      if ($("fe-group")) $("fe-group").value = d.group || "";
       ED.code = 65; ED.undo = [];
       afterLoad(`Loaded ${id} (${d.height}px, max width ${d.maxwidth}).`);
       mountEl.scrollIntoView();
@@ -117,6 +130,103 @@
     out.push(widths.join(" "));
     for (let c = 32; c < 256; c++) out.push(m.cols[c].map((v) => v.toString()).join(" "));
     return out.join("\n") + "\n";
+  }
+
+  /* ---------- live resize: changing height / max width reshapes the
+     model in place (clip or pad with blank pixels) so the grid updates
+     live. Exported as pure for testing. */
+  function resizeModel(m, newH, newW) {
+    newH = Math.max(1, Math.min(64, newH | 0));
+    newW = Math.max(1, Math.min(64, newW | 0));
+    if (newH !== m.height) {
+      const mask = (1n << BigInt(newH)) - 1n;
+      for (let c = 32; c < 256; c++) {
+        const cc = m.cols[c];
+        for (let x = 0; x < cc.length; x++) cc[x] = (typeof cc[x] === "bigint" ? cc[x] : BigInt(cc[x] | 0)) & mask;
+      }
+      m.height = newH;
+    }
+    if (newW !== m.maxwidth) {
+      for (let c = 32; c < 256; c++) {
+        let cc = m.cols[c];
+        if (cc.length < newW) {
+          cc = cc.slice();
+          while (cc.length < newW) cc.push(0n);
+          m.cols[c] = cc;
+        } else if (cc.length > newW) {
+          m.cols[c] = cc.slice(0, newW);
+        }
+        if ((m.adv[c] | 0) > newW) m.adv[c] = newW;
+      }
+      m.maxwidth = newW;
+    }
+    return m;
+  }
+
+  /* ---------- shape helpers (pure: return lists of [x,y] cells) ---------- */
+  function lineCells(x0, y0, x1, y1) {
+    const out = [];
+    let dx = Math.abs(x1 - x0), dy = -Math.abs(y1 - y0);
+    const sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
+    let err = dx + dy, x = x0, y = y0;
+    for (;;) {
+      out.push([x, y]);
+      if (x === x1 && y === y1) break;
+      const e2 = 2 * err;
+      if (e2 >= dy) { err += dy; x += sx; }
+      if (e2 <= dx) { err += dx; y += sy; }
+    }
+    return out;
+  }
+  function rectCells(x0, y0, x1, y1, fill) {
+    const xa = Math.min(x0, x1), xb = Math.max(x0, x1);
+    const ya = Math.min(y0, y1), yb = Math.max(y0, y1);
+    const out = [];
+    for (let y = ya; y <= yb; y++) for (let x = xa; x <= xb; x++) {
+      if (fill || x === xa || x === xb || y === ya || y === yb) out.push([x, y]);
+    }
+    return out;
+  }
+  function ellipseCells(x0, y0, x1, y1, fill) {
+    const xa = Math.min(x0, x1), xb = Math.max(x0, x1);
+    const ya = Math.min(y0, y1), yb = Math.max(y0, y1);
+    const w = xb - xa, h = yb - ya;
+    if (w <= 0 && h <= 0) return [[xa, ya]];
+    if (w <= 0) { const o = []; for (let y = ya; y <= yb; y++) o.push([xa, y]); return o; }
+    if (h <= 0) { const o = []; for (let x = xa; x <= xb; x++) o.push([x, ya]); return o; }
+    const cx = (xa + xb) / 2, cy = (ya + yb) / 2;
+    const rx = w / 2, ry = h / 2;
+    const norm = (x, y, dx, dy) => {
+      const nx = (x - cx) / (rx + 0.5 + dx), ny = (y - cy) / (ry + 0.5 + dy);
+      return nx * nx + ny * ny;
+    };
+    const out = [];
+    for (let y = ya; y <= yb; y++) for (let x = xa; x <= xb; x++) {
+      if (norm(x, y, 0, 0) > 1) continue;
+      if (fill || norm(x, y, -0.9, -0.9) > 1) out.push([x, y]);
+    }
+    return out;
+  }
+  // Cells of the 4-connected region containing (sx,sy) that all share its
+  // value, plus that value (0 or 1). Caller paints them with the opposite.
+  function floodCells(cols, W, H, sx, sy) {
+    const get = (x, y) => ((cols[x] >> BigInt(y)) & 1n) ? 1 : 0;
+    const target = get(sx, sy);
+    const seen = new Set([sy * W + sx]);
+    const stack = [[sx, sy]], out = [];
+    while (stack.length) {
+      const [x, y] = stack.pop();
+      out.push([x, y]);
+      for (const [nx, ny] of [[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]]) {
+        if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+        const k = ny * W + nx;
+        if (seen.has(k)) continue;
+        if (get(nx, ny) !== target) continue;
+        seen.add(k);
+        stack.push([nx, ny]);
+      }
+    }
+    return { cells: out, target };
   }
 
   /* ---------- x2 upscale: double the loaded font into a new model for
@@ -247,8 +357,9 @@
       const id = $("fe-src").value;
       if (!id) return;
       try {
-        const d = await api("/api/fonts/" + encodeURIComponent(id));
-        ED.model = fromServer(d, id.replace(/^han-/, "")); ED.isNew = false;
+        const d = await api("/api/fonts/" + String(id).split("/").map(encodeURIComponent).join("/"));
+        ED.model = fromServer(d, d.stem || d.name || String(id).replace(/^han-/, "").split("/").pop()); ED.isNew = false;
+        if ($("fe-group")) $("fe-group").value = d.group || "";
         afterLoad(`Loaded ${id} (${d.height}px, max width ${d.maxwidth}).`);
       } catch (e) { err(String(e.message || e)); }
     };
@@ -306,20 +417,65 @@
     tool("fe-fill", () => M().cols[ED.code].fill((1n << BigInt(M().height)) - 1n));
     tool("fe-inv", () => { const m = M().cols[ED.code], mk = (1n << BigInt(M().height)) - 1n; for (let i = 0; i < m.length; i++) m[i] = (~m[i]) & mk; });
     tool("fe-flip", () => M().cols[ED.code].reverse());
+    tool("fe-flipv", () => { const H = M().height, cc = M().cols[ED.code]; for (let x = 0; x < cc.length; x++) { let v = 0n; const c = cc[x]; for (let r = 0; r < H; r++) if ((c >> BigInt(r)) & 1n) v |= (1n << BigInt(H - 1 - r)); cc[x] = v; } });
+    tool("fe-bold", () => { const m = M(), cc = m.cols[ED.code]; let prev = 0n; for (let x = 0; x < cc.length; x++) { const cur = cc[x]; cc[x] = cur | prev; prev = cur; } let hi = -1; for (let x = 0; x < cc.length; x++) if (cc[x]) hi = x; if (hi >= 0 && hi >= (m.adv[ED.code] | 0)) m.adv[ED.code] = Math.min(m.maxwidth, hi + 1); });
+    tool("fe-slant", () => { const m = M(), cc = m.cols[ED.code], H = m.height, out = new Array(m.maxwidth).fill(0n); for (let x = 0; x < m.maxwidth; x++) for (let r = 0; r < H; r++) if ((cc[x] >> BigInt(r)) & 1n) { const sh = Math.floor((H - 1 - r) / 4); const nx = Math.min(m.maxwidth - 1, x + sh); out[nx] |= (1n << BigInt(r)); } m.cols[ED.code] = out; });
+    tool("fe-center", () => { const m = M(), cc = m.cols[ED.code], adv = m.adv[ED.code] | 0; if (!adv) return; let lo = adv, hi = -1; for (let x = 0; x < adv; x++) if (cc[x]) { lo = Math.min(lo, x); hi = Math.max(hi, x); } if (hi < 0) return; const w = hi - lo + 1, off = Math.round((adv - w) / 2) - lo; if (off) shift(off, 0); });
     tool("fe-l", () => shift(-1, 0)); tool("fe-r", () => shift(1, 0));
     tool("fe-u", () => shift(0, -1)); tool("fe-d", () => shift(0, 1));
+    const stepGlyph = (d) => { ED.code = Math.max(32, Math.min(255, ED.code + d)); drawGrid(); markStrip(); drawPreview(); };
+    $("fe-gprev").onclick = () => { if (M()) stepGlyph(-1); };
+    $("fe-gnext").onclick = () => { if (M()) stepGlyph(1); };
+    const brushes = [["fe-b-pen", "pen"], ["fe-b-erase", "erase"], ["fe-b-line", "line"], ["fe-b-rect", "rect"], ["fe-b-frect", "frect"], ["fe-b-oval", "oval"], ["fe-b-fill", "fill"]];
+    const markBrush = () => { for (const [id, b] of brushes) $(id).classList.toggle("primary", ED.brush === b); };
+    for (const [id, b] of brushes) $(id).onclick = () => { ED.brush = b; markBrush(); };
+    markBrush();
+    if (!bind._keys) {
+      bind._keys = true;
+    document.addEventListener("keydown", (e) => {
+      if (!mountEl || !mountEl.isConnected || !M()) return;
+      if (/^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement && document.activeElement.tagName)) return;
+      const k = e.key;
+      const map = { 1: "pen", 2: "erase", 3: "line", 4: "rect", 5: "frect", 6: "oval", 7: "fill" };
+      if (map[k]) { ED.brush = map[k]; markBrush(); }
+      else if (k === "[") stepGlyph(-1);
+      else if (k === "]") stepGlyph(1);
+      else return;
+      e.preventDefault();
+    });
+    }
     $("fe-copy").onclick = () => { if (M()) ED.clip = { adv: M().adv[ED.code], cols: M().cols[ED.code].slice() }; };
     $("fe-paste").onclick = () => { if (M() && ED.clip) { pushUndo(); M().adv[ED.code] = ED.clip.adv; M().cols[ED.code] = ED.clip.cols.slice(0, M().maxwidth).map((v) => typeof v === "bigint" ? v : BigInt(v | 0)); while (M().cols[ED.code].length < M().maxwidth) M().cols[ED.code].push(0n); drawGrid(); drawPreview(); markStrip(); } };
     $("fe-undo").onclick = undo;
     $("fe-prev").addEventListener("input", drawPreview);
+    const onDims = () => {
+      if (!M()) return;
+      const h = parseInt($("fe-h").value, 10), w = parseInt($("fe-w").value, 10);
+      if (!(h >= 1 && h <= 64 && w >= 1 && w <= 64)) return;
+      if (h === M().height && w === M().maxwidth) return;
+      resizeModel(M(), h, w);
+      ED.undo = [];
+      drawGrid(); drawPreview();
+    };
+    $("fe-h").addEventListener("input", onDims);
+    $("fe-w").addEventListener("input", onDims);
+    $("fe-h").addEventListener("change", onDims);
+    $("fe-w").addEventListener("change", onDims);
+    $("fe-stem").addEventListener("input", () => {
+      if (!M()) return;
+      const s = $("fe-stem").value.trim().replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 64);
+      if (s) M().stem = s;
+    });
     $("fe-dl-fnt").onclick = () => download(toFntText(), M().stem + ".Fnt", "text/plain");
     $("fe-dl-bdf").onclick = () => download(toBDF(), M().stem + ".bdf", "text/plain");
     $("fe-up").onclick = async () => {
       err(""); msg("");
       if (!M()) { err("Load or create a font first."); return; }
       try {
+        const grp = (($("fe-group") || {}).value || "").replace(/\\/g, "/").trim().replace(/^\/+|\/+$/g, "");
         const blob = new Blob([toFntText()], { type: "text/plain" });
         const fd = new FormData(); fd.append("file", blob, M().stem + ".Fnt");
+        fd.append("group", grp);
         const token = localStorage.getItem("nsl_token") || "";
         const r = await fetch((location.pathname.startsWith("/portal") || location.pathname.startsWith("/cloud") ? "/portal" : "") + "/api/fonts",
           { method: "POST", headers: { "Authorization": "Bearer " + token }, body: fd });
@@ -359,14 +515,25 @@
   }
   function afterLoad(t) {
     $("fe-stem").value = M().stem;
-    $("fe-h").value = M().height; $("fe-w").value = M().width || M().maxwidth;
-    $("fe-h").disabled = $("fe-w").disabled = !ED.isNew;
+    $("fe-h").value = M().height; $("fe-w").value = M().maxwidth;
     buildStrip(0); drawGrid(); drawPreview(); msg(t);
   }
   async function refreshSrc() {
     try {
       const r = await api("/api/fonts");
-      $("fe-src").innerHTML = (r.fonts || []).map((f) => `<option value="${esc(f.id)}">${esc(f.id)} · ${f.height}px</option>`).join("");
+      const fonts = (r.fonts || []).slice().sort((a, b) => (a.id < b.id ? -1 : 1));
+      const groups = new Map();
+      for (const f of fonts) {
+        const g = f.group || "";
+        if (!groups.has(g)) groups.set(g, []);
+        groups.get(g).push(f);
+      }
+      const ordered = [...groups.keys()].sort((a, b) => (a.toLowerCase() < b.toLowerCase() ? -1 : 1));
+      $("fe-src").innerHTML = ordered.map((g) => {
+        const label = g || "(root)";
+        const opts = groups.get(g).map((f) => `<option value="${esc(f.id)}">${esc(f.id)} · ${f.height}px</option>`).join("");
+        return `<optgroup label="${esc(label)}">${opts}</optgroup>`;
+      }).join("");
     } catch (e) { $("fe-src").innerHTML = `<option value="">(failed to load)</option>`; }
   }
 
@@ -426,32 +593,102 @@
   }
   function bindGrid() {
     const cv = () => $("fe-grid");
-    let painting = null;
+    let dragging = false, dragStart = null, dragBase = null, painting = null;
+    let dragErase = false, dragIsShape = false, dragMoved = false;
     const cell = (e) => {
       const CELL = cellSize();
       const r = cv().getBoundingClientRect();
       return { x: Math.floor((e.clientX - r.left) / (r.width / M().maxwidth)),
                y: Math.floor((e.clientY - r.top) / (r.height / M().height)) };
     };
+    const shapeCellsFor = (brush, x0, y0, x1, y1) => {
+      if (brush === "line") return lineCells(x0, y0, x1, y1);
+      if (brush === "rect") return rectCells(x0, y0, x1, y1, false);
+      if (brush === "frect") return rectCells(x0, y0, x1, y1, true);
+      if (brush === "oval") return ellipseCells(x0, y0, x1, y1, false);
+      return [];
+    };
+    const overlayCells = (cells, v) => {
+      const c = cv(), g = c.getContext("2d"), CELL = cellSize();
+      g.fillStyle = v ? "rgba(77,163,255,.9)" : "rgba(255,255,255,.55)";
+      for (const [x, y] of cells) {
+        if (x < 0 || y < 0 || x >= M().maxwidth || y >= M().height) continue;
+        g.fillRect(x * CELL + 1, y * CELL + 1, CELL - 2, CELL - 2);
+      }
+    };
+    cv().addEventListener("contextmenu", (e) => e.preventDefault());
     cv().addEventListener("pointerdown", (e) => {
       if (!M()) return;
       e.preventDefault();
-      cv().setPointerCapture(e.pointerId);
+      try { cv().setPointerCapture(e.pointerId); } catch (_) {}
       const { x, y } = cell(e);
       if (x < 0 || x >= M().maxwidth || y < 0 || y >= M().height) return;
+      const right = e.button === 2;
+      // Bucket: flood-fill the connected region on click.
+      if (ED.brush === "fill" && !e.shiftKey) {
+        pushUndo();
+        const W = M().maxwidth, H = M().height;
+        const { cells, target } = floodCells(M().cols[ED.code], W, H, x, y);
+        setCells(ED.code, cells, right ? 0 : (target ? 0 : 1));
+        drawGrid(); drawPreview(); markStrip();
+        return;
+      }
       pushUndo();
-      painting = (M().cols[ED.code][x] & (1n << BigInt(y))) ? 0 : 1;
-      dot(x, y, painting);
+      dragBase = M().cols[ED.code].slice();
+      dragStart = { x, y };
+      dragErase = right || ED.brush === "erase";
+      dragIsShape = ["line", "rect", "frect", "oval"].includes(ED.brush) || e.shiftKey;
+      dragging = true; dragMoved = false;
+      if (!dragIsShape) {
+        painting = dragErase ? 0 : (ED.brush === "pen" && !e.shiftKey)
+          ? ((M().cols[ED.code][x] & (1n << BigInt(y))) ? 0 : 1) : 1;
+        dot(x, y, painting);
+        dragMoved = true;
+      } else {
+        painting = dragErase ? 0 : 1;
+      }
     });
     cv().addEventListener("pointermove", (e) => {
-      if (painting == null || !M()) return;
+      if (!dragging || !M()) return;
       const { x, y } = cell(e);
-      if (x < 0 || x >= M().maxwidth || y < 0 || y >= M().height) return;
-      dot(x, y, painting);
+      if (x < 0 || x >= M().maxwidth || y < 0 || y >= M().height) {
+        if (!dragIsShape) return;
+      }
+      if (!dragIsShape) {
+        dot(x, y, painting);
+        return;
+      }
+      // Shape / shift-line preview: restore base, apply shape, overlay.
+      const cx = Math.max(0, Math.min(M().maxwidth - 1, x));
+      const cy = Math.max(0, Math.min(M().height - 1, y));
+      const brush = e.shiftKey && !["rect", "frect", "oval"].includes(ED.brush) ? "line" : ED.brush;
+      const cells = shapeCellsFor(brush, dragStart.x, dragStart.y, cx, cy);
+      M().cols[ED.code] = dragBase.slice();
+      setCells(ED.code, cells, painting);
+      drawGrid();
+      overlayCells(cells, painting);
+      dragMoved = true;
     });
-    const end = () => { if (painting != null) { painting = null; markStrip(); } };
+    const end = (e) => {
+      if (!dragging) { painting = null; return; }
+      // Click without drag in a shape tool = single dot.
+      if (dragIsShape && !dragMoved && M()) {
+        M().cols[ED.code] = dragBase.slice();
+        setCells(ED.code, [[dragStart.x, dragStart.y]], painting);
+        drawGrid(); drawPreview();
+      } else if (dragging) drawPreview();
+      dragging = false; dragStart = null; dragBase = null; painting = null;
+      markStrip();
+    };
     cv().addEventListener("pointerup", end);
     cv().addEventListener("pointercancel", end);
+  }
+  function setCells(code, cells, v) {
+    const cc = M().cols[code], W = M().maxwidth, H = M().height;
+    for (const [x, y] of cells) {
+      if (x < 0 || y < 0 || x >= W || y >= H) continue;
+      if (v) cc[x] |= (1n << BigInt(y)); else cc[x] &= ~(1n << BigInt(y));
+    }
   }
   function dot(x, y, v) {
     const cc = M().cols[ED.code];

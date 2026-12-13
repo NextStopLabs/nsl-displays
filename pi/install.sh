@@ -84,10 +84,12 @@ sudo cp "$REPO"/deploy/nsl-*.service /etc/systemd/system/
 # Code location + role: units run `python3 -m nsl_pi.*` from the A/B symlink
 # /opt/nsl/current (seeded above), so OTA releases take effect on restart.
 # Never point this at the checkout dir - updates install into /opt/nsl/vN.
-# Hanover bitmap fonts for the on-bus renderer (ships with the repo)
+# Hanover bitmap fonts for the on-bus renderer (ships with the repo,
+# subfolders are groups - copy the tree, not just the top level)
 if [ -d "$REPO/HANOVERFONTS" ]; then
   sudo mkdir -p /var/lib/nsl/fonts
-  sudo cp "$REPO"/HANOVERFONTS/*.Fnt /var/lib/nsl/fonts/ 2>/dev/null || true
+  (cd "$REPO/HANOVERFONTS" && sudo tar cf - --exclude='.*' .) | (sudo tar xf - -C /var/lib/nsl/fonts) 2>/dev/null || \
+    sudo cp -r "$REPO"/HANOVERFONTS/. /var/lib/nsl/fonts/ 2>/dev/null || true
 fi
 for svc in nsl-core nsl-agent nsl-display nsl-local-ui nsl-player nsl-input nsl-pairing; do
   sudo mkdir -p "/etc/systemd/system/${svc}.service.d"
