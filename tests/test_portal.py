@@ -485,6 +485,100 @@ def test_release_upload_and_device_download(tmp_path, monkeypatch):
     assert st["up_to_date"] is False
 
 
+def _fleet_bundle():
+    import io
+    import tarfile
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as t:
+        data = b"fleet ota code " + os.urandom(64)
+        info = tarfile.TarInfo(name="code.txt")
+        info.size = len(data)
+        t.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+def _pair_bus(c, H, org, name):
+    dev = c.post("/api/device/register", json={}).json()
+    pr = c.post("/api/controllers/pair",
+                data={"organisation_id": org, "code": dev["pairing_code"], "name": name}, headers=H).json()
+    return dev["controller_id"], {"Authorization": f"Bearer {pr['device_token']}"}
+
+
+def test_fleet_release_and_update_now(tmp_path, monkeypatch):
+    import portal.backend.app as appmod
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PrivateFormat, NoEncryption
+    monkeypatch.setenv("NSL_OPERATOR_API_KEY", "test-operator-key")
+    c = _client(tmp_path, monkeypatch)
+    a = c.post("/api/auth/signup", data={"email": "fa@x.com", "password": "secret123"}).json()
+    b = c.post("/api/auth/signup", data={"email": "fb@x.com", "password": "secret123"}).json()
+    HA, HB = {"Authorization": f"Bearer {a['token']}"}, {"Authorization": f"Bearer {b['token']}"}
+    OP = {"Authorization": "Bearer test-operator-key"}
+    cid_a, DHA = _pair_bus(c, HA, a["organisation_id"], "bus-a")
+    cid_b, DHB = _pair_bus(c, HB, b["organisation_id"], "bus-b")
+    # signing key so the portal auto-signs the fleet bundle
+    test_key = Ed25519PrivateKey.generate()
+    monkeypatch.setattr(appmod, "RELEASE_PRIVATE_KEY",
+                        test_key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()).decode())
+    bundle = _fleet_bundle()
+    files = {"file": ("release.tar.gz", bundle, "application/gzip")}
+    # operator key required: user tokens and wrong keys are refused
+    r = c.post("/api/admin/releases/fleet",
+               data={"version": "9.9.9", "channel": "stable", "notes": "x"},
+               files={"file": ("r.tar.gz", bundle, "application/gzip")}, headers=HA)
+    assert r.status_code == 403, r.text
+    r = c.post("/api/admin/releases/fleet",
+               data={"version": "9.9.9", "channel": "stable", "notes": "x"},
+               files={"file": ("r.tar.gz", bundle, "application/gzip")},
+               headers={"Authorization": "Bearer wrong-key"})
+    assert r.status_code == 403, r.text
+    # no key at all -> 401/403, and unset key on the host -> 403
+    r = c.post("/api/admin/releases/fleet",
+               data={"version": "9.9.9", "channel": "stable", "notes": "x"},
+               files={"file": ("r.tar.gz", bundle, "application/gzip")})
+    assert r.status_code in (401, 403), r.text
+    up = c.post("/api/admin/releases/fleet",
+                data={"version": "3.0.0", "channel": "stable", "notes": "fleet fix"},
+                files=files, headers=OP)
+    assert up.status_code == 200, up.text
+    assert up.json()["version"] == "3.0.0"
+    # both orgs' buses see the fleet release (no per-org upload needed)
+    for DH in (DHA, DHB):
+        rel = c.get("/api/device/release", headers=DH).json()
+        assert rel["version"] == "3.0.0", rel
+        dl = c.get("/api/device/release/bundle", params={"v": "3.0.0"}, headers=DH)
+        assert dl.status_code == 200 and dl.content == bundle
+    # per-org update status is fleet-aware, and org owners see the fleet row
+    st = c.get(f"/api/controllers/{cid_a}/update", headers=HA).json()
+    assert st["latest_version"] == "3.0.0"
+    listed = c.get("/api/admin/releases", params={"organisation_id": a["organisation_id"]}, headers=HA).json()["releases"]
+    assert any(r["version"] == "3.0.0" and r["fleet"] for r in listed)
+    # fleet status overview works with the operator key only
+    r = c.get("/api/admin/fleet/status", params={"channel": "stable"}, headers=HA)
+    assert r.status_code == 403
+    status = c.get("/api/admin/fleet/status", params={"channel": "stable"}, headers=OP).json()
+    assert status["fleet_latest"]["version"] == "3.0.0"
+    assert {x["controller_id"] for x in status["controllers"]} == {cid_a, cid_b}
+    # only the heartbeated (online) bus gets update_now; the offline one is skipped
+    c.post("/api/device/heartbeat", json={"installed": []}, headers=DHA)
+    r = c.post("/api/admin/fleet/update-now", json={"channel": "stable", "version": "3.0.0"}, headers=HA)
+    assert r.status_code == 403
+    fan = c.post("/api/admin/fleet/update-now", json={"channel": "stable", "version": "3.0.0"}, headers=OP).json()
+    assert fan["queued"] == [cid_a], fan
+    assert fan["skipped_offline"] == [cid_b], fan
+    pend = c.post("/api/device/heartbeat", json={"installed": []}, headers=DHA).json()["pending_commands"]
+    assert len(pend) == 1 and "update_now" in pend[0]["command"]
+    # a stale per-org upload does not shadow a newer fleet release
+    other = _fleet_bundle()
+    up3 = c.post("/api/admin/releases",
+                 data={"organisation_id": b["organisation_id"], "version": "2.0.0",
+                       "channel": "stable", "notes": "old org build"},
+                 files={"file": ("r.tar.gz", other, "application/gzip")}, headers=HB)
+    assert up3.status_code == 200, up3.text
+    rel_b = c.get("/api/device/release", headers=DHB).json()
+    assert rel_b["version"] == "3.0.0", rel_b  # fleet (newer) still wins
+
+
 def _prog_with_dest(c, H, org):
     r = c.post("/api/programs", json={"organisation_id": org, "name": "P"}, headers=H)
     pid = r.json()["program_id"]

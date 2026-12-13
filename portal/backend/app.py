@@ -46,6 +46,33 @@ BASE_PATH = "/portal"  # URL prefix when served behind the proxy; pass --root-pa
 RELEASE_PRIVATE_KEY = os.environ.get("NSL_RELEASE_PRIVATE_KEY", "")
 RELEASE_PUBLIC_KEY = os.environ.get("NSL_RELEASE_PUBLIC_KEY", "")
 
+# Fleet OTA: a shared operator key (set NSL_OPERATOR_API_KEY on the portal
+# host, e.g. `openssl rand -hex 32`) that authorises fleet-wide release
+# uploads and update-now fan-out across every organisation. Fleet releases
+# are stored under FLEET_ORG and served to every controller as a fallback
+# newer than its org's own latest release.
+FLEET_ORG = "__fleet__"
+
+
+def _operator_key() -> str:
+    return os.environ.get("NSL_OPERATOR_API_KEY", "")
+
+
+def require_operator(authorization: str | None = Header(default=None)) -> None:
+    """Fleet operator auth: bearer token must equal NSL_OPERATOR_API_KEY.
+
+    This is deliberately separate from user sessions (which are `uid.sig`
+    pairs): the operator key is a host-level secret for running fleet-wide
+    OTAs from the repo checkout, not a login.
+    """
+    key = _operator_key()
+    if not key:
+        raise HTTPException(403, "fleet OTA not configured (NSL_OPERATOR_API_KEY unset)")
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(401, "operator key required")
+    if not hmac.compare_digest(authorization.split(" ", 1)[1], key):
+        raise HTTPException(403, "bad operator key")
+
 
 def _load_signing_key():
     try:
@@ -2513,9 +2540,7 @@ def device_heartbeat(body: dict, authorization: str | None = Header(default=None
 @app.get("/api/device/release")
 def device_release(authorization: str | None = Header(default=None)):
     c = device_controller(authorization)
-    row = db().execute(
-        "SELECT * FROM releases WHERE organisation_id=? AND channel=? ORDER BY created_at DESC, rowid DESC LIMIT 1",
-        (c["organisation_id"], c["channel"] or "stable")).fetchone()
+    row = _latest_release(c["organisation_id"], c["channel"] or "stable")
     if not row:
         return {"version": None}
     path = os.path.join(STORAGE_DIR, str(row["bundle_key"]))
@@ -2531,13 +2556,38 @@ def device_release(authorization: str | None = Header(default=None)):
     }
 
 
+def _latest_release(organisation_id: str | None, channel: str):
+    """Newest release a controller should run: the fleet-wide release when
+    one exists on this channel, else its org's own latest.
+
+    Fleet releases (organisation_id=__fleet__, published by the operator
+    with the fleet OTA command) always win on their channel so one upload
+    deterministically updates every bus; a per-org upload can never
+    silently downgrade or shadow it. Without a fleet release the org's
+    own latest applies, preserving the legacy per-org behaviour.
+    """
+    con = db()
+    rows = con.execute(
+        "SELECT * FROM releases WHERE channel=? AND (organisation_id=? OR organisation_id=?) "
+        "ORDER BY (organisation_id=?) DESC, created_at DESC, rowid DESC LIMIT 1",
+        (channel, organisation_id, FLEET_ORG, FLEET_ORG)).fetchone()
+    return rows
+
+
+def _release_bundle_row(organisation_id: str | None, channel: str, version: str):
+    """The bundle row for an advertised download: the fleet row when it
+    matches, else the org's row (same choice device_release made)."""
+    return db().execute(
+        "SELECT * FROM releases WHERE channel=? AND version=? "
+        "AND (organisation_id=? OR organisation_id=?) "
+        "ORDER BY (organisation_id=?) DESC, created_at DESC, rowid DESC LIMIT 1",
+        (channel, version, organisation_id, FLEET_ORG, FLEET_ORG)).fetchone()
+
+
 @app.get("/api/device/release/bundle")
 def device_release_bundle(v: str, authorization: str | None = Header(default=None)):
     c = device_controller(authorization)
-    row = db().execute(
-        "SELECT * FROM releases WHERE organisation_id=? AND channel=? AND version=? "
-        "ORDER BY created_at DESC, rowid DESC LIMIT 1",
-        (c["organisation_id"], c["channel"] or "stable", v)).fetchone()
+    row = _release_bundle_row(c["organisation_id"], c["channel"] or "stable", v)
     if not row:
         raise HTTPException(404, "no release")
     path = os.path.join(STORAGE_DIR, str(row["bundle_key"]))
@@ -2554,31 +2604,27 @@ def admin_list_releases(organisation_id: str, u: dict = Depends(current_user)):
         "SELECT id, version, channel, bundle_sha256, notes, created_at FROM releases "
         "WHERE organisation_id=? ORDER BY created_at DESC, rowid DESC",
         (organisation_id,)).fetchall()
-    return {"releases": [dict(r) for r in rows]}
+    out = [dict(r, fleet=False) for r in rows]
+    # Fleet releases (operator uploads) also apply to this org's buses when
+    # newer - list them too so owners can see where the effective latest
+    # comes from.
+    for r in db().execute(
+        "SELECT id, version, channel, bundle_sha256, notes, created_at FROM releases "
+        "WHERE organisation_id=? ORDER BY created_at DESC, rowid DESC",
+        (FLEET_ORG,)).fetchall():
+        out.append(dict(r, fleet=True))
+    return {"releases": out}
 
 
-@app.post("/api/admin/releases")
-def admin_upload_release(
-    organisation_id: str = Form(...),
-    version: str = Form(...),
-    channel: str = Form(default="stable"),
-    notes: str = Form(default=""),
-    signature: str = Form(default=""),
-    file: UploadFile = File(...),
-    u: dict = Depends(current_user)
-):
-    """Upload a new software release bundle. Organisation owners/editors may
-    publish releases for their own buses. The bundle must be a .tar.gz archive
-    of the application code that installs into /opt/nsl/vN. If
-    NSL_RELEASE_PRIVATE_KEY is set, the portal signs the bundle automatically;
-    otherwise the caller must supply a hex Ed25519 signature.
-    """
-    require_role(u["id"], organisation_id, "owner", "editor")
+def _store_release(organisation_id: str, version: str, channel: str,
+                   notes: str, signature: str, raw: bytes,
+                   audit_org: str | None = None, audit_user: str | None = None) -> dict:
+    """Validate, sign and persist a release bundle. Shared by per-org and
+    fleet uploads so both paths enforce the same rules."""
     if not version or not re.fullmatch(r"[A-Za-z0-9._-]{1,32}", version):
         raise HTTPException(400, "bad version string")
     if channel not in ("stable", "beta", "dev"):
         raise HTTPException(400, "channel must be stable, beta or dev")
-    raw = file.file.read()
     if len(raw) < 100:
         raise HTTPException(400, "bundle too small")
     if raw[:2] != b"\x1f\x8b":
@@ -2631,10 +2677,139 @@ def admin_upload_release(
         "VALUES (?,?,?,?,?,?,?,?,?)",
         (rid, organisation_id, version, channel, bundle_key, h, signature, notes, _utcnow()))
     con.execute("INSERT INTO audit_log (organisation_id, user_id, action, detail, at) VALUES (?,?,?,?,?)",
-                (organisation_id, u["id"], "release.upload", f"{version} ({channel})", _utcnow()))
+                (audit_org if audit_org is not None else organisation_id,
+                 audit_user, "release.upload", f"{version} ({channel})", _utcnow()))
     con.commit()
     return {"release_id": rid, "version": version, "channel": channel,
             "sha256": h, "bytes": len(raw), "signature": signature}
+
+
+@app.post("/api/admin/releases")
+def admin_upload_release(
+    organisation_id: str = Form(...),
+    version: str = Form(...),
+    channel: str = Form(default="stable"),
+    notes: str = Form(default=""),
+    signature: str = Form(default=""),
+    file: UploadFile = File(...),
+    u: dict = Depends(current_user)
+):
+    """Upload a new software release bundle. Organisation owners/editors may
+    publish releases for their own buses. The bundle must be a .tar.gz archive
+    of the application code that installs into /opt/nsl/vN. If
+    NSL_RELEASE_PRIVATE_KEY is set, the portal signs the bundle automatically;
+    otherwise the caller must supply a hex Ed25519 signature.
+    """
+    require_role(u["id"], organisation_id, "owner", "editor")
+    if organisation_id == FLEET_ORG:
+        raise HTTPException(400, "reserved organisation id")
+    return _store_release(organisation_id, version, channel, notes, signature,
+                          file.file.read(), audit_user=u["id"])
+
+
+@app.post("/api/admin/releases/fleet")
+def admin_upload_fleet_release(
+    version: str = Form(...),
+    channel: str = Form(default="stable"),
+    notes: str = Form(default=""),
+    signature: str = Form(default=""),
+    file: UploadFile = File(...),
+    authorization: str | None = Header(default=None),
+):
+    """Fleet-wide release upload (operator key only).
+
+    Stores one bundle under the reserved __fleet__ id. Every controller
+    whose channel matches sees it as its newest release (see
+    _latest_release), so a single upload covers all organisations. The
+    bundle is signed with NSL_RELEASE_PRIVATE_KEY exactly like per-org
+    uploads.
+    """
+    require_operator(authorization)
+    return _store_release(FLEET_ORG, version, channel, notes, signature,
+                          file.file.read(), audit_org=None, audit_user=None)
+
+
+@app.get("/api/admin/fleet/status")
+def fleet_status(channel: str = "stable", authorization: str | None = Header(default=None)):
+    """Fleet OTA overview (operator key only): the fleet latest plus every
+    controller on `channel` with its effective latest (fleet-aware), online
+    state and whether it would update."""
+    require_operator(authorization)
+    if channel not in ("stable", "beta", "dev"):
+        raise HTTPException(400, "channel must be stable, beta or dev")
+    con = db()
+    fleet = con.execute(
+        "SELECT version, bundle_sha256, notes, created_at FROM releases "
+        "WHERE organisation_id=? AND channel=? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        (FLEET_ORG, channel)).fetchone()
+    out = []
+    for c in con.execute(
+            "SELECT id, organisation_id, name, channel, app_version, last_seen_at "
+            "FROM controllers WHERE channel=? OR (channel IS NULL AND ?='stable') "
+            "ORDER BY organisation_id, name", (channel, channel)):
+        d = dict(c)
+        rel = _latest_release(d["organisation_id"], channel)
+        current = d["app_version"] or ""
+        latest = rel["version"] if rel else None
+        out.append({
+            "controller_id": d["id"], "organisation_id": d["organisation_id"],
+            "name": d["name"], "channel": d["channel"] or "stable",
+            "online": _controller_online(d),
+            "current_version": current, "latest_version": latest,
+            "up_to_date": bool(current and latest and current == latest),
+        })
+    return {"channel": channel,
+            "fleet_latest": dict(fleet) if fleet else None,
+            "controllers": out}
+
+
+@app.post("/api/admin/fleet/update-now")
+def fleet_update_now(body: dict, authorization: str | None = Header(default=None)):
+    """Queue `update_now` on every online controller on a channel (operator
+    key only). Body: {"channel": "stable", "version": "<optional pin>"}.
+
+    Without `version` each bus gets update_now while its effective latest
+    (fleet-aware) is newer than what it reports - buses already up to date
+    are skipped. With `version`, only buses whose effective latest equals
+    that version and that are not already on it are queued. Offline buses
+    are never queued (same rule as the per-controller endpoint): they are
+    listed in `skipped_offline` so the operator can re-run.
+    """
+    require_operator(authorization)
+    body = body or {}
+    channel = str(body.get("channel") or "stable")
+    if channel not in ("stable", "beta", "dev"):
+        raise HTTPException(400, "channel must be stable, beta or dev")
+    pin = body.get("version")
+    if pin is not None and (not isinstance(pin, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,32}", pin)):
+        raise HTTPException(400, "bad version string")
+    con = db()
+    queued, skipped_uptodate, skipped_offline = [], [], []
+    for c in con.execute(
+            "SELECT * FROM controllers WHERE channel=? OR (channel IS NULL AND ?='stable')",
+            (channel, channel)):
+        d = dict(c)
+        rel = _latest_release(d["organisation_id"], channel)
+        latest = rel["version"] if rel else None
+        current = d["app_version"] or ""
+        if pin is not None and latest != pin:
+            continue
+        if not latest or (current and current == latest):
+            skipped_uptodate.append(d["id"])
+            continue
+        if not _controller_online(d):
+            skipped_offline.append(d["id"])
+            continue
+        cmd = json.dumps({"command": "update_now"})
+        con.execute("INSERT INTO pending_commands VALUES (?,?,?,?,?,?)",
+                    (str(uuid.uuid4()), d["id"], cmd, None, _utcnow(), None))
+        con.execute("INSERT INTO command_log (controller_id, user_id, source, command, at) VALUES (?,?,?,?,?)",
+                    (d["id"], None, "operator", cmd[:500], _utcnow()))
+        queued.append(d["id"])
+    con.commit()
+    return {"channel": channel, "version": pin,
+            "queued": queued, "skipped_up_to_date": skipped_uptodate,
+            "skipped_offline": skipped_offline}
 
 
 # remote command fan-out: portal persists, Pi picks up on next heartbeat (<=60 s).
@@ -2650,9 +2825,7 @@ def controller_update_status(cid: str, u: dict = Depends(current_user)):
         raise HTTPException(404, "no controller")
     require_role(u["id"], c["organisation_id"], "owner", "editor", "viewer")
     channel = c["channel"] or "stable"
-    rel = con.execute(
-        "SELECT * FROM releases WHERE organisation_id=? AND channel=? ORDER BY created_at DESC, rowid DESC LIMIT 1",
-        (c["organisation_id"], channel)).fetchone()
+    rel = _latest_release(c["organisation_id"], channel)
     current = c["app_version"] if "app_version" in c.keys() else ""
     latest = rel["version"] if rel else None
     return {
