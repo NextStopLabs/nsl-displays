@@ -857,6 +857,237 @@ def reorder_destination_pages(did: str, body: dict, u: dict = Depends(current_us
     return {"ok": True}
 
 
+@app.post("/api/destination-pages/copy")
+def copy_destination_pages(body: dict, u: dict = Depends(current_user)):
+    """Copy one or more board pages (content + per-display designs) onto other destinations.
+
+    Body: {source_destination_id (required),
+           page_ids?: [page_id, ...] (default: all source pages, kept in position order),
+           target_destination_ids?: [destination_id, ...],
+           target_service_id?: service_id (copies onto every destination in that
+             service except the source itself),
+           include_layouts?: bool (default True)}
+
+    Exactly one of target_destination_ids / target_service_id is required.
+    Pages are appended at the end of each target (positions stay 1..N) with
+    their via/dest/seconds preserved. When include_layouts is true each
+    copied page also carries its per-display design (page_elements entry,
+    falling back to the shared elements) onto same-named displays; displays
+    the target program lacks are counted in skipped_layouts. Targets with no
+    custom layout keep their template look for existing pages.
+    """
+    import copy as _copy
+    body = body if isinstance(body, dict) else {}
+    src_id = (body.get("source_destination_id") or "").strip() \
+        if isinstance(body.get("source_destination_id"), str) else ""
+    if not src_id:
+        raise HTTPException(400, "source_destination_id is required")
+    con = db()
+    src = con.execute("SELECT * FROM p_destinations WHERE id=?", (src_id,)).fetchone()
+    if not src:
+        raise HTTPException(404, "no source destination")
+    require_role(u["id"], src["organisation_id"], "owner", "editor")
+    src = dict(src)
+    src_pages = _destination_pages(con, src_id)
+    if not src_pages:
+        _insert_destination_page(con, src["organisation_id"], src["program_id"], src_id, 1,
+                                 src["via"] or "", src["dest"] or "")
+        src_pages = _destination_pages(con, src_id)
+    by_id = {p["id"]: p for p in src_pages}
+    raw_sel = body.get("page_ids", None)
+    if raw_sel is None:
+        selected = sorted(src_pages, key=lambda p: p["position"])
+    else:
+        if not isinstance(raw_sel, list) or not raw_sel or not all(isinstance(x, str) for x in raw_sel):
+            raise HTTPException(400, "page_ids must be a non-empty list of page ids")
+        if len(set(raw_sel)) != len(raw_sel):
+            raise HTTPException(400, "duplicate page ids")
+        for pgid in raw_sel:
+            if pgid not in by_id:
+                raise HTTPException(400, "page does not belong to the source destination")
+        selected = sorted((by_id[pgid] for pgid in raw_sel), key=lambda p: p["position"])
+    include_layouts = body.get("include_layouts", True)
+    if include_layouts is None:
+        include_layouts = True
+    include_layouts = bool(include_layouts)
+    # Resolve targets: exactly one selector.
+    tids_raw = body.get("target_destination_ids")
+    svc_raw = body.get("target_service_id")
+    svc_raw = svc_raw.strip() if isinstance(svc_raw, str) else (svc_raw or "")
+    has_list = isinstance(tids_raw, list)
+    has_svc = bool(svc_raw)
+    if has_list == has_svc:
+        raise HTTPException(400, "give exactly one of target_destination_ids / target_service_id")
+    targets: list[dict] = []
+    if has_svc:
+        svc = con.execute("SELECT * FROM p_services WHERE id=?", (svc_raw,)).fetchone()
+        if not svc:
+            raise HTTPException(404, "no target service")
+        if svc["organisation_id"] != src["organisation_id"]:
+            raise HTTPException(400, "programs must be in the same organisation")
+        require_role(u["id"], svc["organisation_id"], "owner", "editor")
+        for r in con.execute("SELECT * FROM p_destinations WHERE service_id=? ORDER BY position", (svc_raw,)):
+            if r["id"] == src_id:
+                continue
+            targets.append(dict(r))
+        if not targets:
+            raise HTTPException(400, "target service has no other destinations to copy onto")
+    else:
+        if not tids_raw or not all(isinstance(x, str) for x in tids_raw):
+            raise HTTPException(400, "target_destination_ids must be a non-empty list of destination ids")
+        seen: set[str] = set()
+        for tid in tids_raw:
+            if tid in seen:
+                continue
+            seen.add(tid)
+            t = con.execute("SELECT * FROM p_destinations WHERE id=?", (tid,)).fetchone()
+            if not t:
+                raise HTTPException(404, "no target destination")
+            if t["organisation_id"] != src["organisation_id"]:
+                raise HTTPException(400, "programs must be in the same organisation")
+            targets.append(dict(t))
+        if not targets:
+            raise HTTPException(400, "target_destination_ids must be a non-empty list of destination ids")
+        for t in targets:
+            require_role(u["id"], t["organisation_id"], "owner", "editor")
+    # Source layouts + display map (for design copying).
+    src_layouts: list[dict] = []
+    src_disps: dict = {}
+    if include_layouts:
+        src_layouts = [dict(r) for r in con.execute(
+            "SELECT * FROM p_layouts WHERE destination_id=?", (src_id,))]
+        for r in con.execute("SELECT * FROM program_displays WHERE program_id=?", (src["program_id"],)):
+            src_disps[r["id"]] = dict(r)
+    try:
+        from nslprog.layouts import rescale_layout as _rescale
+    except Exception:
+        _rescale = None  # type: ignore
+    skipped_layouts = 0
+    touched_pids: set[str] = set()
+    per_target: dict[str, list[str]] = {}
+    for tgt in targets:
+        tpages = _destination_pages(con, tgt["id"])
+        if not tpages:
+            _insert_destination_page(con, tgt["organisation_id"], tgt["program_id"], tgt["id"], 1,
+                                     tgt["via"] or "", tgt["dest"] or "")
+            tpages = _destination_pages(con, tgt["id"])
+        base_n = len(tpages)
+        pos_map: dict[int, int] = {}
+        new_ids: list[str] = []
+        for i, sp in enumerate(selected, 1):
+            new_pos = base_n + i
+            pos_map[sp["position"]] = new_pos
+            nid = _insert_destination_page(con, tgt["organisation_id"], tgt["program_id"], tgt["id"],
+                                           new_pos, sp["via"] or "", sp["dest"] or "",
+                                           sp["seconds"] if "seconds" in sp.keys() else None)
+            new_ids.append(nid)
+        per_target[tgt["id"]] = new_ids
+        if include_layouts and src_layouts:
+            tgt_disps = {r["name"]: dict(r) for r in con.execute(
+                "SELECT * FROM program_displays WHERE program_id=?", (tgt["program_id"],))}
+            tgt_existing = {r["display_id"]: dict(r) for r in con.execute(
+                "SELECT * FROM p_layouts WHERE destination_id=?", (tgt["id"],))}
+            for slo in src_layouts:
+                sname = (src_disps.get(slo["display_id"]) or {}).get("name")
+                tdisp = tgt_disps.get(sname) if sname else None
+                if not tdisp:
+                    skipped_layouts += 1
+                    continue
+                try:
+                    slj = json.loads(slo["layout"]) if isinstance(slo["layout"], str) else dict(slo["layout"])
+                except Exception:
+                    skipped_layouts += 1
+                    continue
+                spe = slj.get("page_elements") if isinstance(slj.get("page_elements"), dict) else {}
+                base_els = slj.get("elements") if isinstance(slj.get("elements"), list) else []
+                effs: dict[int, list] = {}
+                for sp in selected:
+                    key = str(sp["position"])
+                    raw = spe.get(sp["position"], spe.get(key, None))
+                    eff = _copy.deepcopy(raw if isinstance(raw, list) else base_els)
+                    # Rescale the design when the display size differs (cross-program).
+                    try:
+                        sw, sh = int(src_disps.get(slo["display_id"], {}).get("width_px") or slj.get("width") or 0), \
+                                 int(src_disps.get(slo["display_id"], {}).get("height_px") or slj.get("height") or 0)
+                    except (TypeError, ValueError):
+                        sw, sh = 0, 0
+                    tw, th = int(tdisp["width_px"]), int(tdisp["height_px"])
+                    if _rescale is not None and sw > 0 and sh > 0 and (sw != tw or sh != th):
+                        try:
+                            mini = {"width": sw, "height": sh, "elements": eff}
+                            _rescale(mini, tw, th)
+                            eff = mini["elements"]
+                        except Exception:
+                            pass
+                    effs[pos_map[sp["position"]]] = eff
+                exist = tgt_existing.get(tdisp["id"])
+                if exist:
+                    try:
+                        tlj = json.loads(exist["layout"]) if isinstance(exist["layout"], str) else dict(exist["layout"])
+                    except Exception:
+                        tlj = {"schema": 1, "width": tdisp["width_px"], "height": tdisp["height_px"],
+                               "page_seconds": 3, "elements": []}
+                    pe = tlj.get("page_elements")
+                    if not isinstance(pe, dict):
+                        pe = {}
+                        tlj["page_elements"] = pe
+                    for np, els in effs.items():
+                        pe[str(np)] = els
+                    tlj["width"], tlj["height"] = int(tdisp["width_px"]), int(tdisp["height_px"])
+                    con.execute("UPDATE p_layouts SET layout=? WHERE id=?",
+                                (json.dumps(tlj, separators=(",", ":")), exist["id"]))
+                else:
+                    # New layout: keep the target's template look for existing
+                    # pages, add the copied designs for the new ones.
+                    tmpl = con.execute(
+                        "SELECT layout FROM p_templates WHERE program_id=? AND display_id=? AND is_default=1",
+                        (tgt["program_id"], tdisp["id"])).fetchone()
+                    base: list = []
+                    page_seconds = slj.get("page_seconds", 3)
+                    override = _copy.deepcopy(slj.get("override")) if isinstance(slj.get("override"), dict) else {"mode": "replace"}
+                    allow_overflow = slj.get("allow_overflow")
+                    if tmpl:
+                        try:
+                            tlj0 = json.loads(tmpl[0]) if isinstance(tmpl[0], str) else dict(tmpl[0])
+                            if isinstance(tlj0.get("elements"), list):
+                                base = _copy.deepcopy(tlj0["elements"])
+                            if tlj0.get("page_seconds") is not None:
+                                page_seconds = tlj0.get("page_seconds")
+                        except Exception:
+                            base = _copy.deepcopy(base_els)
+                    else:
+                        base = _copy.deepcopy(base_els)
+                    # Rescale the base when sizes differ too.
+                    try:
+                        sw, sh = int(src_disps.get(slo["display_id"], {}).get("width_px") or slj.get("width") or 0), \
+                                 int(src_disps.get(slo["display_id"], {}).get("height_px") or slj.get("height") or 0)
+                    except (TypeError, ValueError):
+                        sw, sh = 0, 0
+                    tw, th = int(tdisp["width_px"]), int(tdisp["height_px"])
+                    if _rescale is not None and sw > 0 and sh > 0 and (sw != tw or sh != th) and isinstance(base, list):
+                        try:
+                            mini = {"width": sw, "height": sh, "elements": base}
+                            _rescale(mini, tw, th)
+                            base = mini["elements"]
+                        except Exception:
+                            pass
+                    nlj = {"schema": 1, "width": tw, "height": th,
+                           "page_seconds": page_seconds, "elements": base,
+                           "page_elements": {str(k): v for k, v in effs.items()},
+                           "override": override}
+                    if allow_overflow is not None:
+                        nlj["allow_overflow"] = allow_overflow
+                    con.execute("INSERT INTO p_layouts VALUES (?,?,?,?,?,?)",
+                                (str(uuid.uuid4()), tgt["organisation_id"], tgt["program_id"],
+                                 tgt["id"], tdisp["id"], json.dumps(nlj, separators=(",", ":"))))
+        touched_pids.add(tgt["program_id"])
+    for pid in touched_pids:
+        con.execute("UPDATE programs SET updated_at=?, updated_by=? WHERE id=?", (_utcnow(), u["id"], pid))
+    con.commit()
+    return {"ok": True, "pages_copied": len(selected), "targets": per_target,
+            "skipped_layouts": skipped_layouts}
+
+
 @app.post("/api/destinations/{did}/duplicate")
 def duplicate_destination(did: str, body: dict, u: dict = Depends(current_user)):
     """Copy a destination with its stops, board pages and layouts.
@@ -1521,26 +1752,31 @@ def list_fonts(u: dict = Depends(current_user)):
     return {"fonts": _han.list_fonts()}
 
 
-@app.get("/api/fonts/{fid}")
+@app.get("/api/fonts/{fid:path}")
 def get_font(fid: str, u: dict = Depends(current_user)):
     import re as _re
-    if not _re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", fid or ""):
+    raw = (fid or "").replace("\\", "/").strip("/")
+    if not _re.fullmatch(r"[A-Za-z0-9_.\-/]{1,128}", raw or ""):
+        raise HTTPException(400, "bad font id")
+    if any(p in ("", ".", "..") for p in raw.split("/")):
         raise HTTPException(400, "bad font id")
     from nsl_pi import hanover as _han
     try:
-        f = _han.get_font(fid if fid.startswith("han-") else "han-" + fid)
+        f = _han.get_font(raw if raw.startswith("han-") else "han-" + raw)
     except KeyError:
         raise HTTPException(404, "no such font")
     return {"id": f["id"], "height": f["height"], "maxwidth": f["maxwidth"],
+            "group": f.get("group", ""), "stem": f.get("stem", f.get("name", "")),
             "glyphs": {str(k): [v[0], *v[1]] for k, v in f["glyphs"].items()}}
 
 
 @app.post("/api/fonts")
-def upload_font(file: UploadFile = File(...), u: dict = Depends(current_user)):
+def upload_font(file: UploadFile = File(...), group: str = Form(""), u: dict = Depends(current_user)):
     """Save a Hanover .Fnt file so layouts can use it immediately.
 
     Validates with the same parser the Pi uses, then writes to the fonts
-    directory and drops the cached copy. Owner/editor only.
+    directory (optionally inside a ``group`` subfolder like
+    ``Hanover/16px``) and drops the cached copy. Owner/editor only.
     """
     import re as _re
     import tempfile as _tf
@@ -1555,6 +1791,17 @@ def upload_font(file: UploadFile = File(...), u: dict = Depends(current_user)):
     stem = os.path.splitext(os.path.basename(name))[0]
     if not _re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", stem):
         raise HTTPException(400, "bad file name (letters, digits, _ . - only)")
+    grp = (group or "").replace("\\", "/").strip().strip("/")
+    segments: list[str] = []
+    if grp:
+        segments = [p for p in grp.split("/")]
+        if len(segments) > 5:
+            raise HTTPException(400, "group too deep (max 5 levels)")
+        for p in segments:
+            if not _re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", p) or p in (".", ".."):
+                raise HTTPException(400, "bad group (letters, digits, _ . - and / only)")
+        if sum(len(p) for p in segments) + len(segments) > 128:
+            raise HTTPException(400, "group path too long")
     raw = file.file.read()
     if len(raw) > 1_000_000:
         raise HTTPException(400, "file too large (max 1 MB)")
@@ -1573,12 +1820,18 @@ def upload_font(file: UploadFile = File(...), u: dict = Depends(current_user)):
             pass
     d = _han.fonts_dir()
     os.makedirs(d, exist_ok=True)
-    dest = os.path.join(d, stem + ".Fnt")
+    target_dir = os.path.join(d, *segments) if segments else d
+    os.makedirs(target_dir, exist_ok=True)
+    dest = os.path.join(target_dir, stem + ".Fnt")
     overwritten = os.path.exists(dest)
     with open(dest, "wb") as f:
         f.write(raw)
+    rel = os.path.relpath(dest, d).replace(os.sep, "/")
+    fid = "han-" + os.path.splitext(rel)[0]
+    _han.invalidate(fid, d)
     _han.invalidate(stem, d)
-    return {"id": "han-" + stem, "height": parsed["height"], "maxwidth": parsed["maxwidth"],
+    return {"id": fid, "height": parsed["height"], "maxwidth": parsed["maxwidth"],
+            "group": "/".join(segments),
             "overwritten": overwritten, "saved_to": dest}
 
 # ---------- audio + voices (upload / Piper stub) ----------

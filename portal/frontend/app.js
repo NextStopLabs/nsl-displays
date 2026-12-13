@@ -101,11 +101,11 @@ const Preview = (() => {
     return { schema: 1, width: w, height: h, background: "#000000", page_seconds: 3,
       override: { mode: "replace", replaces: "dest", hide: [] },
       elements: [
-        { type: "field", field: "num", x: 0, y: 0, w: nw, h: h, font: "han-1912B3E1x2", colour: AMBER,
+        { type: "field", field: "num", x: 0, y: 0, w: nw, h: h, font: "han-Hanover/19px/19x12-Bold-x2", colour: AMBER,
           align: "centre", valign: "middle", scroll: "none", flash_ms: 0, page: 1, show_if: "always", scale: 1, spacing: 1 },
-        { type: "field", field: "dest", x: nw, y: 0, w: w - nw, h: dh, font: "han-2423B3E1", colour: AMBER,
+        { type: "field", field: "dest", x: nw, y: 0, w: w - nw, h: dh, font: "han-Hanover/24px/24x23-Bold", colour: AMBER,
           align: "centre", valign: "middle", scroll: "if_too_long", flash_ms: 0, page: 1, show_if: "always", scale: 1, spacing: 1 },
-        { type: "field", field: "via", x: nw, y: dh, w: w - nw, h: h - dh, font: "han-1610N2E1", colour: AMBER,
+        { type: "field", field: "via", x: nw, y: dh, w: w - nw, h: h - dh, font: "han-Hanover/16px/16x10-Narrow", colour: AMBER,
           align: "centre", valign: "middle", scroll: "if_too_long", flash_ms: 0, page: 1, show_if: "has_text", scale: 1, spacing: 1 } ] };
   }
   // One pages system: the destination's board pages (each with its own
@@ -1601,6 +1601,13 @@ function editPages(did) {
     h += `<tr data-pgid="${esc(pg.id || "")}">${rowHtml(i, pg)}</tr>`;
   });
   h += `</tbody></table><div class=row><button id=page-add>Add page</button><button id=page-save class=primary>Save pages</button></div>
+    <div class=group style="margin-top:12px"><div class=grouptitle>Copy pages</div>
+    <p class=hint>Copy board pages (text + per-display designs) between destinations. Copies are appended at the end. Save any edits above first — copying uses the saved pages.</p>
+    <div class=row><div class=col><label for=cp-src>Source destination</label><select id=cp-src></select></div>
+    <div class=col><label for=cp-target>Copy onto</label><select id=cp-target></select></div></div>
+    <div id=cp-pages class=row style="flex-wrap:wrap;gap:6px;margin:6px 0"></div>
+    <label style="display:block;margin:6px 0"><input type=checkbox id=cp-layout checked> Copy per-display designs too (recommended for branding pages)</label>
+    <div class=row><button id=cp-go class=primary>Copy pages</button><div class=err id=cp-err></div></div></div>
     <div class=err id=page-err></div>`;
   $("pd-edit").innerHTML = h;
   $("pd-edit").dataset.edit = "pages:" + did;
@@ -1671,6 +1678,55 @@ function editPages(did) {
       openProgram(S.curProg.id);
     } catch (e) { $("page-err").textContent = String(e.message || e); }
   };
+  // ---- copy pages from/to other destinations ----
+  try {
+    const prog = S.curProg;
+    const allDests = [];
+    for (const s of (prog.services || [])) for (const dd of (s.destinations || [])) allDests.push({ s, d: dd });
+    const destLabel = ({ s, d }) => `Svc ${s.number} · ${d.code} ${d.name || ""}`.trim();
+    $("cp-src").innerHTML = allDests.map(({ s, d }) =>
+      `<option value="${esc(d.id)}"${d.id === did ? " selected" : ""}>${esc(destLabel({ s, d }))}</option>`).join("");
+    const svcOf = (destId) => { const f = allDests.find((x) => x.d.id === destId); return f ? f.s : found.s; };
+    const rebuildTargets = (srcId) => {
+      const srcSvc = svcOf(srcId);
+      let opts = `<option value="here:${esc(did)}">This destination (${esc(d.code)})</option>`;
+      opts += `<option value="service:${esc(srcSvc.id)}" selected>Whole service ${esc(srcSvc.number)} (all except source)</option>`;
+      for (const { s, d } of allDests) {
+        if (d.id === did) continue;
+        opts += `<option value="dest:${esc(d.id)}">${esc(destLabel({ s, d }))}</option>`;
+      }
+      $("cp-target").innerHTML = opts;
+    };
+    const rebuildPages = (srcId) => {
+      const f = allDests.find((x) => x.d.id === srcId);
+      const ps = (f && f.d.pages && f.d.pages.length ? f.d.pages : [{ id: "", via: (f && f.d.via) || "", dest: (f && f.d.dest) || "" }]);
+      $("cp-pages").innerHTML = ps.map((pg, i) =>
+        `<label style="border:1px solid #999;padding:2px 6px;border-radius:4px;background:#fff;font-size:12px">` +
+        `<input type=checkbox data-cp-page="${esc(pg.id || "")}"${pg.id ? " checked" : ""}${pg.id ? "" : " disabled"}> ` +
+        `P${i + 1} ${esc(pg.dest || pg.via || "—")}${pg.seconds ? ` (${pg.seconds}s)` : ""}</label>`).join("") ||
+        `<span class=hint>No saved pages.</span>`;
+    };
+    rebuildTargets($("cp-src").value);
+    rebuildPages($("cp-src").value);
+    $("cp-src").onchange = () => { rebuildTargets($("cp-src").value); rebuildPages($("cp-src").value); };
+    $("cp-go").onclick = async () => {
+      $("cp-err").textContent = "";
+      try {
+        const srcId = $("cp-src").value;
+        const checked = [...document.querySelectorAll("[data-cp-page]:checked")].map((c) => c.dataset.cpPage).filter(Boolean);
+        if (!checked.length) throw new Error("Tick at least one source page.");
+        const t = $("cp-target").value || "";
+        const include_layouts = $("cp-layout").checked;
+        let body = { source_destination_id: srcId, page_ids: checked, include_layouts };
+        if (t.startsWith("service:")) body.target_service_id = t.slice(8);
+        else if (t.startsWith("dest:")) body.target_destination_ids = [t.slice(5)];
+        else body.target_destination_ids = [did];
+        const r = await api("/api/destination-pages/copy", { method: "POST", body });
+        openProgram(S.curProg.id);
+        if (r && r.skipped_layouts) setTimeout(() => err(`${r.skipped_layouts} display design(s) skipped (target program has no same-named display).`), 50);
+      } catch (e) { $("cp-err").textContent = String(e.message || e); }
+    };
+  } catch (e) { /* copy panel is best-effort; pages editing still works */ }
 }
 async function editLayout(did, dispId, tab, onClose) {
   const found = findDest(did); if (!found) return;
