@@ -85,6 +85,20 @@
 
         <section id=tab-programs>
           <div class=group>
+            <div class=grouptitle>Company auto-fit defaults</div>
+            <p class=hint>Boards without their own layout or default template fall back to the built-in auto-fit layout. These settings pick how that fallback looks for <b id=af-org-name>your company</b>, on every bus. Publish after changing them for the new look to reach your buses.</p>
+            <div class=row>
+              <div class=col><label for=af-numfont>Route number font</label><select id=af-numfont></select></div>
+              <div class=col><label for=af-destfont>Destination font</label><select id=af-destfont></select></div>
+              <div class=col><label for=af-viafont>Via font</label><select id=af-viafont></select></div>
+              <div style="flex:0 0 90px"><label for=af-spacing>Letter spacing</label><input id=af-spacing type=number min=0 max=4 value=1></div>
+              <div style="flex:0 0 90px"><label for=af-numscale>Number scale</label><input id=af-numscale type=number min=0 max=4 value=1></div>
+              <div style="flex:0 0 110px"><label for=af-seconds>Page seconds</label><input id=af-seconds type=number min=0.5 max=60 step=0.5 value=3></div>
+              <div style="align-self:end"><button id=af-save class=primary>Save defaults</button></div>
+            </div>
+            <div id=af-msg class=hint></div>
+          </div>
+          <div class=group>
             <div class=grouptitle>Programs</div>
             <div class=row>
               <div class=col><label for=np-name>New program name <span class=req>(required)</span></label><input id=np-name></div>

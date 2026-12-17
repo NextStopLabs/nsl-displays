@@ -168,17 +168,19 @@ const LayoutEditor = (() => {
     return { schema: 1, width: w, height: h, background: "#000000", page_seconds: 3,
              override: { mode: "replace", replaces: "dest", hide: [] }, elements: [] };
   }
-  function autofit(w, h) {
+  function autofit(w, h, af) {
+    af = af || {};
     const nw = Math.max(16, Math.round(w * 70 / 240)), dh = Math.max(8, Math.round(h * 25 / 40));
-    return { schema: 1, width: w, height: h, background: "#000000", page_seconds: 3,
+    return { schema: 1, width: w, height: h, background: "#000000",
+      page_seconds: af.page_seconds || 3,
       override: { mode: "replace", replaces: "dest", hide: [] },
       elements: [
-        { type: "field", field: "num", x: 0, y: 0, w: nw, h: h, font: "han-Hanover/19px/19x12-Bold-x2", colour: AMBER,
-          align: "centre", valign: "middle", scroll: "none", flash_ms: 0, page: 1, show_if: "always", scale: 1, spacing: 1, invert: false },
-        { type: "field", field: "dest", x: nw, y: 0, w: w - nw, h: dh, font: "han-Hanover/24px/24x23-Bold", colour: AMBER,
-          align: "centre", valign: "middle", scroll: "if_too_long", flash_ms: 0, page: 1, show_if: "always", scale: 1, spacing: 1, invert: false },
-        { type: "field", field: "via", x: nw, y: dh, w: w - nw, h: h - dh, font: "han-Hanover/16px/16x10-Narrow", colour: AMBER,
-          align: "centre", valign: "middle", scroll: "if_too_long", flash_ms: 0, page: 1, show_if: "has_text", scale: 1, spacing: 1, invert: false } ] };
+        { type: "field", field: "num", x: 0, y: 0, w: nw, h: h, font: af.num_font || "han-Hanover/19px/19x12-Bold-x2", colour: AMBER,
+          align: "centre", valign: "middle", scroll: "none", flash_ms: 0, page: 1, show_if: "always", scale: af.num_scale || 1, spacing: af.spacing != null ? af.spacing : 1, invert: false },
+        { type: "field", field: "dest", x: nw, y: 0, w: w - nw, h: dh, font: af.dest_font || "han-Hanover/24px/24x23-Bold", colour: AMBER,
+          align: "centre", valign: "middle", scroll: "if_too_long", flash_ms: 0, page: 1, show_if: "always", scale: 1, spacing: af.spacing != null ? af.spacing : 1, invert: false },
+        { type: "field", field: "via", x: nw, y: dh, w: w - nw, h: h - dh, font: af.via_font || "han-Hanover/16px/16x10-Narrow", colour: AMBER,
+          align: "centre", valign: "middle", scroll: "if_too_long", flash_ms: 0, page: 1, show_if: "has_text", scale: 1, spacing: af.spacing != null ? af.spacing : 1, invert: false } ] };
   }
 
   // One pages system: the destination's board pages rotate every
@@ -1026,6 +1028,7 @@ const LayoutEditor = (() => {
         const r = await apiFn(`/api/destinations/${did}/layouts/${encodeURIComponent(d.name)}`);
         if (!alive()) return; // superseded (navigated away) while fetching — don't clobber the live session
         fitScales();
+        ed.af = r.autofit || {}; // per-company auto-fit defaults (for the starter button)
         if (r.layout) { ed.lay = r.layout; ed.src = r.source; }
         else { ed.lay = blank(d.width_px, d.height_px); ed.src = "none yet (blank canvas)"; }
         ed.tab = 1;
@@ -1085,7 +1088,7 @@ const LayoutEditor = (() => {
     document.getElementById("lay-close").onclick = () => { const cb = ed && ed.onClose; stop(); mount.innerHTML = ""; if (cb) { try { cb(); } catch (e) {} } };
     document.getElementById("lay-autofit").onclick = () => {
       const d = disp(); fitScales();
-      ed.lay = autofit(d.width_px, d.height_px); ed.src = "auto-fit starter (unsaved)";
+      ed.lay = autofit(d.width_px, d.height_px, ed.af); ed.src = "auto-fit starter (unsaved)";
       ed.tab = 1;
       ensurePageLayouts();
       ed.sel = (ed.lay.elements || []).length ? 0 : -1;

@@ -55,6 +55,7 @@ class ProgramBuilder:
         self.templates: list[dict] = []
         self.presets: list[dict] = []
         self.gpio_rules: list[dict] = []
+        self.settings: dict[str, str] = {}
         self.audio: dict[str, dict] = {}
         self.default_display_id: str | None = None
 
@@ -130,6 +131,10 @@ class ProgramBuilder:
         pid = id or new_uuid()
         self.presets.append({"id": pid, "label": label, "text": text, "position": position})
         return pid
+
+    def add_setting(self, key: str, value: str, id: str | None = None) -> str:
+        self.settings[str(key)] = str(value)
+        return str(key)
 
     def add_gpio_rule(self, label: str = "", pin: int = 0, trigger: str = "press",
                       effect: str = "overlay", target: str = "all", board_text: str = "",
@@ -231,6 +236,8 @@ class ProgramBuilder:
                              r["target"], r["board_text"], r.get("board_source", "text"),
                              r.get("destination_id"), r["audio"], r["duration_s"],
                              r["pull"], r["active_low"], r["debounce_ms"], r["position"]))
+            for sk in sorted(self.settings):
+                con.execute("INSERT INTO settings VALUES (?,?)", (sk, self.settings[sk]))
             # content hash before meta insert (meta excluded)
             chash = content_hash_of_connection(con)
             meta = {"format": "nslprog", "format_version": str(FORMAT_VERSION),

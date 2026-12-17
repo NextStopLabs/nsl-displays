@@ -57,6 +57,7 @@ class Receiver:
         svc_number = service.get("number", "") if isinstance(service, dict) else ""
         override = snapshot.get("override") or ""
         layouts = snapshot.get("layouts", {})
+        autofit = snapshot.get("autofit") or {}
         insert = snapshot.get("insert") or None
         if insert and not insert.get("destination"):
             insert = None
@@ -102,7 +103,7 @@ class Receiver:
             if isinstance(layout, str):
                 layout = json.loads(layout)
         if layout is None:
-            layout = autofit_layout(self.width, self.height)
+            layout = autofit_layout(self.width, self.height, autofit)
         def _bpos(_pages, i: int) -> int:
             try:
                 ordered = sorted(_pages, key=lambda p: int(p.get("position", 0) or 0))
@@ -126,7 +127,7 @@ class Receiver:
                         ins_layout0["width"], ins_layout0["height"] = self.width, self.height
                         break
             if ins_layout0 is None:
-                ins_layout0 = _af(self.width, self.height)
+                ins_layout0 = _af(self.width, self.height, autofit)
             ins_svc = insert.get("service") or {}
             ins_num = ins_svc.get("number", "") if isinstance(ins_svc, dict) else ""
             ins_dest = insert.get("destination") or {}

@@ -566,38 +566,60 @@ def resolve_layout(con, destination_id: str, display_id: str) -> dict | None:
 
 
 # Fleet auto-fit defaults (operator standard): Hanover bitmap fonts, tracked +1.
+# Per-company overrides (portal org setting, bundled in .nslprog settings) use
+# the same keys: num_font, dest_font, via_font, spacing, num_scale, page_seconds.
 HAN_NUM_FONT = "han-Hanover/19px/19x12-Bold-x2"
 HAN_DEST_FONT = "han-Hanover/24px/24x23-Bold"
 HAN_VIA_FONT = "han-Hanover/16px/16x10-Narrow"
 HAN_SPACING = 1
 HAN_NUM_SCALE = 1
+HAN_PAGE_SECONDS = 3
 
 
-def autofit_layout(width: int, height: int) -> dict:
+def autofit_layout(width: int, height: int, opts: dict | None = None) -> dict:
     """Default board: route number left, destination top-right, via bottom-right.
 
     Geometry scales from the 240x40 front standard (num 70 wide, dest 25 tall,
     via fills the rest); the same Hanover fonts/scale/spacing apply on every
     board size. Mirrored in portal/frontend/app.js + layout.js - keep identical.
+
+    ``opts`` carries per-company defaults (org setting, bundled with the
+    program); keys not present fall back to the fleet standard above.
     """
+    o = opts or {}
+    num_font = o.get("num_font") or HAN_NUM_FONT
+    dest_font = o.get("dest_font") or HAN_DEST_FONT
+    via_font = o.get("via_font") or HAN_VIA_FONT
+    try:
+        spacing = int(o.get("spacing", HAN_SPACING))
+    except (TypeError, ValueError):
+        spacing = HAN_SPACING
+    try:
+        num_scale = max(1, int(o.get("num_scale", HAN_NUM_SCALE)))
+    except (TypeError, ValueError):
+        num_scale = HAN_NUM_SCALE
+    try:
+        page_seconds = float(o.get("page_seconds") or HAN_PAGE_SECONDS)
+    except (TypeError, ValueError):
+        page_seconds = HAN_PAGE_SECONDS
     num_w = max(16, round(width * 70 / 240))
     dest_h = max(8, round(height * 25 / 40))
     return {
         "schema": 1, "width": width, "height": height, "background": "#000000",
-        "page_seconds": 3, "override": {"mode": "replace", "replaces": "dest", "hide": []},
+        "page_seconds": page_seconds, "override": {"mode": "replace", "replaces": "dest", "hide": []},
         "elements": [
             {"type": "field", "field": "num", "x": 0, "y": 0, "w": num_w, "h": height,
-             "font": HAN_NUM_FONT, "colour": AMBER, "align": "centre", "valign": "middle",
+             "font": num_font, "colour": AMBER, "align": "centre", "valign": "middle",
              "scroll": "none", "flash_ms": 0, "page": 1, "show_if": "always",
-             "scale": HAN_NUM_SCALE, "spacing": HAN_SPACING},
+             "scale": num_scale, "spacing": spacing},
             {"type": "field", "field": "dest", "x": num_w, "y": 0, "w": width - num_w, "h": dest_h,
-             "font": HAN_DEST_FONT, "colour": AMBER, "align": "centre", "valign": "middle",
+             "font": dest_font, "colour": AMBER, "align": "centre", "valign": "middle",
              "scroll": "if_too_long", "flash_ms": 0, "page": 1, "show_if": "always",
-             "scale": 1, "spacing": HAN_SPACING},
+             "scale": 1, "spacing": spacing},
             {"type": "field", "field": "via", "x": num_w, "y": dest_h, "w": width - num_w, "h": height - dest_h,
-             "font": HAN_VIA_FONT, "colour": AMBER, "align": "centre", "valign": "middle",
+             "font": via_font, "colour": AMBER, "align": "centre", "valign": "middle",
              "scroll": "if_too_long", "flash_ms": 0, "page": 1, "show_if": "has_text",
-             "scale": 1, "spacing": HAN_SPACING},
+             "scale": 1, "spacing": spacing},
         ],
     }
 

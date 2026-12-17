@@ -632,3 +632,67 @@ def test_board_page_seconds_crud(tmp_path, monkeypatch):
     r = c.post(f"/api/programs/{pid}/publish", json={"notes": "v1"}, headers=H)
     assert r.status_code == 200, r.text
     assert r.json()["version"] == 1
+
+
+def test_org_autofit_defaults_end_to_end(tmp_path, monkeypatch):
+    import json
+    import sqlite3
+    from nslprog.hashing import content_hash_of_file
+    from portal.backend.app import STORAGE_DIR
+
+    c = _client(tmp_path, monkeypatch)
+    r = c.post("/api/auth/signup", data={"email": "a@x.com", "password": "secret123", "name": "A"})
+    tok, org = r.json()["token"], r.json()["organisation_id"]
+    H = {"Authorization": f"Bearer {tok}"}
+    # empty org: fleet standard
+    r = c.get(f"/api/organisations/{org}/autofit", headers=H)
+    assert r.status_code == 200
+    assert r.json()["defaults"] == {}
+    assert r.json()["fleet_defaults"]["spacing"] == 1
+    # non-member save is forbidden (role checked before the org exists)
+    assert c.put("/api/organisations/nope/autofit", json={"spacing": 2}, headers=H).status_code == 403
+    # validation: unknown font rejected, junk rejected
+    assert c.put(f"/api/organisations/{org}/autofit", json={"num_font": "not-a-font"}, headers=H).status_code == 400
+    assert c.put(f"/api/organisations/{org}/autofit", json={"spacing": 99}, headers=H).status_code == 400
+    # a known font + sane values save; fleet-standard values (sentinels) are kept
+    fd = c.get(f"/api/organisations/{org}/autofit", headers=H).json()["fleet_defaults"]
+    r = c.put(f"/api/organisations/{org}/autofit", headers=H,
+              json={"num_font": fd["num_font"], "dest_font": fd["dest_font"],
+                    "via_font": fd["via_font"], "spacing": 2, "num_scale": 1, "page_seconds": 5})
+    assert r.status_code == 200, r.text
+    assert r.json()["defaults"]["spacing"] == 2 and r.json()["defaults"]["page_seconds"] == 5
+    # saved values come back
+    r = c.get(f"/api/organisations/{org}/autofit", headers=H).json()
+    assert r["defaults"]["spacing"] == 2 and r["defaults"]["num_font"] == fd["num_font"]
+    # a program without its own layouts/templates publishes the org defaults
+    r = c.post("/api/programs", json={"organisation_id": org, "name": "P"}, headers=H)
+    pid = r.json()["program_id"]
+    r = c.post(f"/api/programs/{pid}/services", json={"number": "1"}, headers=H)
+    sid = r.json()["service_id"]
+    r = c.post(f"/api/services/{sid}/destinations",
+               json={"code": "00000001", "name": "A", "dest": "A"}, headers=H)
+    did = r.json()["destination_id"]
+    r = c.post(f"/api/programs/{pid}/publish", json={}, headers=H)
+    ver = r.json()["version"]
+    # bundle carries the settings row so buses render the org fallback offline
+    import portal.backend.app as appmod
+    bundle = os.path.join(appmod.STORAGE_DIR, "programs", pid, f"{ver}.nslprog")
+    con = sqlite3.connect(f"file:{bundle}?mode=ro", uri=True)
+    rows = dict(con.execute("SELECT key, value FROM settings").fetchall())
+    con.close()
+    af = json.loads(rows["autofit_defaults"])
+    assert af["spacing"] == 2 and af["page_seconds"] == 5
+    # draft API: get_layout reports the org defaults for the auto-fit fallback
+    r = c.get(f"/api/destinations/{did}/layouts/front", headers=H)
+    assert r.json()["source"] == "auto-fit"
+    assert r.json()["autofit"]["spacing"] == 2
+    # journey preview carries them for the screen previews
+    r = c.get(f"/api/destinations/{did}/preview", headers=H).json()
+    assert r["autofit"]["spacing"] == 2
+    # clearing the defaults back to {} is a real change (new content hash)
+    r = c.put(f"/api/organisations/{org}/autofit", json={}, headers=H)
+    assert r.status_code == 200
+    r = c.get(f"/api/destinations/{did}/layouts/front", headers=H).json()
+    assert r["autofit"] == {}
+    r = c.post(f"/api/programs/{pid}/publish", json={}, headers=H)
+    assert r.json()["version"] == ver + 1

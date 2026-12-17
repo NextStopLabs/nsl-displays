@@ -1401,12 +1401,22 @@ class Core:
                     layouts[names.get(lr["display_id"], lr["display_id"])] = lr["layout"]
                 for tr in pc.execute("SELECT display_id, layout FROM layout_templates WHERE is_default=1"):
                     layouts.setdefault("template:" + names.get(tr["display_id"], tr["display_id"]), tr["layout"])
+                # per-company auto-fit defaults (org setting, bundled at publish);
+                # empty dict = fleet standard in renderer.autofit_layout
+                autofit = {}
+                try:
+                    arow = pc.execute("SELECT value FROM settings WHERE key='autofit_defaults'").fetchone()
+                    if arow and arow[0]:
+                        autofit = json.loads(arow[0]) or {}
+                except Exception:
+                    autofit = {}
                 insert = self._insert_snapshot(pc, st, names)
                 return {"state": st, "fields": fields, "pages": pages, "destination": dict(dest),
                         "service": dict(svc) if svc else None, "stop": dict(stop) if stop else None,
                         "layouts": layouts, "override": st["override_text"],
                         "gpio_overlay": gpio_overlay, "gpio_boards": gpio_boards,
                         "insert": insert, "departure": departure, "rail": rail,
+                        "autofit": autofit,
                         "rotation_epoch": st.get("rotation_started_at")}
             finally:
                 pc.close()

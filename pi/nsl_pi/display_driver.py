@@ -38,7 +38,7 @@ def frame_to_mono(frame, threshold: int = 24):
     return out
 
 
-def _resolve_output_layout(w, h, layouts, prog_display, display_name):
+def _resolve_output_layout(w, h, layouts, prog_display, display_name, autofit=None):
     cand = layouts.get(prog_display) or layouts.get(display_name)
     if cand:
         import json as _j
@@ -51,7 +51,7 @@ def _resolve_output_layout(w, h, layouts, prog_display, display_name):
             lay["width"], lay["height"] = w, h
             return lay
     from .renderer import autofit_layout as _autofit
-    return _autofit(w, h)
+    return _autofit(w, h, autofit)
 
 
 def _page_position(pages, idx: int) -> int:
@@ -66,7 +66,8 @@ def _page_position(pages, idx: int) -> int:
 
 def _render_board_frame(out, w, h, fields, pages, destination, service, layouts,
                        override, insert, departure, rnow, now,
-                       allow_insert: bool = True, allow_depart: bool = True):
+                       allow_insert: bool = True, allow_depart: bool = True,
+                       autofit: dict | None = None):
     """Render one output's frame from board bits (normal or GPIO board).
 
     When an insert is active its pages are appended after the normal
@@ -101,7 +102,7 @@ def _render_board_frame(out, w, h, fields, pages, destination, service, layouts,
                 layout["width"], layout["height"] = w, h
                 break
     if layout is None:
-        layout = autofit_layout(w, h)
+        layout = autofit_layout(w, h, autofit)
     svc_number = service.get("number", "") if isinstance(service, dict) else ""
     # Live countdown: the snapshot only refreshes ~2 Hz (STATE_REFRESH_S),
     # so a precomputed "Departing in Ns" text would dwell 0.5 or 1.0 s per
@@ -166,7 +167,7 @@ def _render_board_frame(out, w, h, fields, pages, destination, service, layouts,
                         layout_d["width"], layout_d["height"] = w, h
                         break
             if layout_d is None:
-                layout_d = autofit_layout(w, h)
+                layout_d = autofit_layout(w, h, autofit)
             dur = page_duration(layout_d, page_fields, override, bpos,
                                   page_seconds_at(pages, 0))
             elapsed = rnow % dur if dur > 0 else 0.0
@@ -187,14 +188,14 @@ def _render_board_frame(out, w, h, fields, pages, destination, service, layouts,
                     layout_d["width"], layout_d["height"] = w, h
                     break
         if layout_d is None:
-            layout_d = autofit_layout(w, h)
+            layout_d = autofit_layout(w, h, autofit)
         return render_frame(layout_d, flds, override)
     if insert and destination and allow_insert:
         ins_pages = insert.get("pages") or []
         n_main = len(pages) if pages else 1
         n_ins = len(ins_pages) if ins_pages else 1
         ins_layout0 = _resolve_output_layout(w, h, insert.get("layouts") or {},
-                                             prog_display, out.get("display_name"))
+                                             prog_display, out.get("display_name"), autofit)
         ins_svc = insert.get("service") or {}
         ins_svc_number = ins_svc.get("number", "") if isinstance(ins_svc, dict) else ""
         ins_dest = insert.get("destination") or {}
@@ -309,6 +310,7 @@ def render_output_frame(snapshot: dict, out: dict, now: float | None = None):
     service = snapshot.get("service") or {}
     override = snapshot.get("override") or ""
     insert = snapshot.get("insert") or None
+    autofit = snapshot.get("autofit") or {}
     # A stale insert (destination deleted after it was set) never blanks
     # the boards: treat as no insert until the driver/user picks again.
     if insert and not insert.get("destination"):
@@ -327,7 +329,8 @@ def render_output_frame(snapshot: dict, out: dict, now: float | None = None):
                                    gb.get("destination") or {}, gb.get("service") or {},
                                    gb.get("layouts") or {}, "",
                                    None, {}, rnow, now,
-                                   allow_insert=False, allow_depart=False)
+                                   allow_insert=False, allow_depart=False,
+                                   autofit=autofit)
     # GPIO text overlay: full-board message, auto-restores when cleared.
     layout = None
     cand = layouts.get(prog_display) or layouts.get(out.get("display_name"))
@@ -342,7 +345,7 @@ def render_output_frame(snapshot: dict, out: dict, now: float | None = None):
                 layout["width"], layout["height"] = w, h
                 break
     if layout is None:
-        layout = _autofit(w, h)
+        layout = _autofit(w, h, autofit)
     ov_text = (gpio_overlay.get(prog_display)
                or gpio_overlay.get(out.get("display_name"))
                or gpio_overlay.get("all"))

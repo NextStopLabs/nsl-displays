@@ -133,6 +133,14 @@ CREATE TABLE gpio_rules (
   position   INTEGER NOT NULL DEFAULT 0
 );
 
+-- Program-level settings (key/value strings). Optional: bundles built before
+-- per-company auto-fit defaults have no rows and readers fall back to the
+-- fleet standard. e.g. key='autofit_defaults', value=JSON.
+CREATE TABLE settings (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
 CREATE INDEX idx_destinations_service ON destinations (service_id, position);
 CREATE INDEX idx_stops_destination    ON stops (destination_id, position);
 CREATE INDEX idx_destination_pages_destination ON destination_pages (destination_id, position);

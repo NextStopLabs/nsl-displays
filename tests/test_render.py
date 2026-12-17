@@ -160,3 +160,34 @@ def test_per_page_seconds_drive_duration():
     grid = dict(autofit_layout(240, 40))
     long_fields = {"num": "", "via": "V", "dest": "D" * 60}
     assert page_duration(grid, long_fields, "", 2, 1.0) > 1.0
+
+
+def test_autofit_layout_per_company_opts():
+    from pi.nsl_pi.renderer import HAN_NUM_FONT, autofit_layout
+    # no opts: exactly the fleet standard
+    lay = autofit_layout(240, 40)
+    els = {e["field"]: e for e in lay["elements"]}
+    assert els["num"]["font"] == HAN_NUM_FONT
+    assert els["num"]["spacing"] == 1 and els["num"]["scale"] == 1
+    assert lay["page_seconds"] == 3
+    # per-company overrides apply where given, fleet standard elsewhere
+    af = {"num_font": "han-Hanover/24px/24x23-Bold", "via_font": "han-Hanover/24px/24x23-Bold",
+          "spacing": 2, "num_scale": 2, "page_seconds": 5}
+    lay2 = autofit_layout(240, 40, af)
+    els2 = {e["field"]: e for e in lay2["elements"]}
+    assert els2["num"]["font"] == "han-Hanover/24px/24x23-Bold"
+    assert els2["via"]["font"] == "han-Hanover/24px/24x23-Bold"
+    assert els2["dest"]["font"] == HAN_NUM_FONT.replace("19px/19x12-Bold-x2", "24px/24x23-Bold")
+    assert els2["num"]["spacing"] == els2["dest"]["spacing"] == els2["via"]["spacing"] == 2
+    assert els2["num"]["scale"] == 2
+    assert lay2["page_seconds"] == 5
+    # geometry untouched by font defaults (same as fleet standard)
+    assert (els2["num"]["x"], els2["num"]["w"]) == (els["num"]["x"], els["num"]["w"])
+    # junk values fall back to the fleet standard rather than crashing
+    lay3 = autofit_layout(240, 40, {"spacing": "x", "num_scale": None, "page_seconds": "abc"})
+    els3 = {e["field"]: e for e in lay3["elements"]}
+    assert els3["num"]["spacing"] == 1 and els3["num"]["scale"] == 1
+    assert lay3["page_seconds"] == 3
+    # renders like any layout
+    img = render_frame(autofit_layout(240, 40, af), {"num": "1", "dest": "TOWN"}, "")
+    assert img.size == (240, 40)

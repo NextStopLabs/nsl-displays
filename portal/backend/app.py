@@ -253,7 +253,8 @@ def signup(email: str = Form(...), password: str = Form(...), name: str = Form("
         raise HTTPException(400, "password must be at least 8 characters")
     uid, oid = str(uuid.uuid4()), str(uuid.uuid4())
     con.execute("INSERT INTO users VALUES (?,?,?,?,?,?)", (uid, email, _hash_pw(password), name, None, _utcnow()))
-    con.execute("INSERT INTO organisations VALUES (?,?,?,?)", (oid, org, "active", _utcnow()))
+    con.execute("INSERT INTO organisations (id, name, status, created_at) VALUES (?,?,?,?)",
+                (oid, org, "active", _utcnow()))
     con.execute("INSERT INTO memberships VALUES (?,?,?)", (uid, oid, "owner"))
     con.commit()
     return {"token": _sign(uid), "user_id": uid, "organisation_id": oid}
@@ -274,6 +275,88 @@ def me(u: dict = Depends(current_user)):
         "JOIN memberships m ON m.organisation_id=o.id WHERE m.user_id=?", (u["id"],)).fetchall()
     return {"user": {"id": u["id"], "email": u["email"], "name": u.get("name", "")},
             "organisations": [dict(r) for r in rows]}
+
+
+# ---------- per-company auto-fit defaults ----------
+# Every board without its own layout or default template falls back to the
+# built-in auto-fit layout (renderer.autofit_layout). These org settings pick
+# the fonts/spacing/page seconds that fallback uses, per company (organisation).
+AUTOFIT_KEYS = ("num_font", "dest_font", "via_font", "spacing", "num_scale", "page_seconds")
+
+
+def _org_autofit(con, org_id: str) -> dict:
+    """Parsed per-company auto-fit defaults; {} = fleet standard."""
+    row = con.execute("SELECT autofit_defaults FROM organisations WHERE id=?", (org_id,)).fetchone()
+    if not row or not row[0]:
+        return {}
+    try:
+        v = json.loads(row[0])
+        return v if isinstance(v, dict) else {}
+    except Exception:
+        return {}
+
+
+def _clean_autofit(body: dict) -> dict:
+    """Validate a submitted defaults object: only known keys, sane values.
+    Unknown/empty values are dropped (fall back to the fleet standard)."""
+    from nsl_pi.renderer import HAN_NUM_FONT, HAN_DEST_FONT, HAN_VIA_FONT
+    out: dict = {}
+    for k in AUTOFIT_KEYS:
+        v = (body.get(k) if isinstance(body, dict) else None)
+        if v is None or v == "":
+            continue
+        if k.endswith("_font"):
+            v = str(v).strip()
+            # accept only existing fonts; allow the fleet defaults as sentinels
+            if v not in (HAN_NUM_FONT, HAN_DEST_FONT, HAN_VIA_FONT):
+                from nsl_pi import hanover as _han
+                try:
+                    if not _han.get_font(v if v.startswith("han-") else "han-" + v):
+                        raise HTTPException(400, f"unknown font: {v}")
+                except KeyError:
+                    raise HTTPException(400, f"unknown font: {v}")
+            out[k] = v
+        elif k == "page_seconds":
+            try:
+                v = float(v)
+            except (TypeError, ValueError):
+                raise HTTPException(400, "page_seconds must be a number")
+            if not (0.5 <= v <= 60):
+                raise HTTPException(400, "page_seconds must be between 0.5 and 60")
+            out[k] = v
+        else:
+            try:
+                v = int(v)
+            except (TypeError, ValueError):
+                raise HTTPException(400, f"{k} must be an integer")
+            if not (0 <= v <= 4):
+                raise HTTPException(400, f"{k} must be between 0 and 4")
+            out[k] = v
+    return out
+
+
+@app.get("/api/organisations/{org}/autofit")
+def get_org_autofit(org: str, u: dict = Depends(current_user)):
+    require_role(u["id"], org, "owner", "editor", "viewer")
+    con = db()
+    from nsl_pi.renderer import HAN_NUM_FONT, HAN_DEST_FONT, HAN_VIA_FONT
+    return {"defaults": _org_autofit(con, org),
+            "fleet_defaults": {"num_font": HAN_NUM_FONT, "dest_font": HAN_DEST_FONT,
+                               "via_font": HAN_VIA_FONT, "spacing": 1, "num_scale": 1,
+                               "page_seconds": 3}}
+
+
+@app.put("/api/organisations/{org}/autofit")
+def put_org_autofit(org: str, body: dict, u: dict = Depends(current_user)):
+    require_role(u["id"], org, "owner", "editor")
+    con = db()
+    if not con.execute("SELECT 1 FROM organisations WHERE id=?", (org,)).fetchone():
+        raise HTTPException(404, "no organisation")
+    clean = _clean_autofit(body or {})
+    con.execute("UPDATE organisations SET autofit_defaults=? WHERE id=?",
+                (json.dumps(clean, separators=(",", ":")) if clean else "", org))
+    con.commit()
+    return {"ok": True, "defaults": clean}
 
 
 # ---------- controllers & pairing ----------
@@ -1474,7 +1557,7 @@ def get_layout(did: str, display: str, u: dict = Depends(current_user)):
                     (d["program_id"], disp["id"])).fetchone()
     if t:
         return {"layout": json.loads(t[0]), "source": "template"}
-    return {"layout": None, "source": "auto-fit"}
+    return {"layout": None, "source": "auto-fit", "autofit": _org_autofit(con, d["organisation_id"])}
 
 
 @app.get("/api/destinations/{did}/preview")
@@ -1522,6 +1605,7 @@ def preview_destination(did: str, pos: int = 1, u: dict = Depends(current_user))
         return {"destination": d, "service": s, "stop": None, "pos": 0, "count": 0,
                 "stops": [], "fields": fields, "pages": _destination_pages(con, did),
                 "layouts": layouts, "displays": displays,
+                "autofit": _org_autofit(con, d["organisation_id"]),
                 "next": [], "approaching": []}
     pos = max(1, min(pos, count))
     stop = stops[pos - 1]
@@ -1564,6 +1648,7 @@ def preview_destination(did: str, pos: int = 1, u: dict = Depends(current_user))
             "fields": fields, "pages": _destination_pages(con, did),
             "board_override": board_override,
             "layouts": layouts, "displays": displays,
+            "autofit": _org_autofit(con, d["organisation_id"]),
             "next": _seq("next"), "approaching": _seq("approaching")}
 
 
@@ -1660,6 +1745,11 @@ def _build_nslprog(pid: str, version: int, created_by: str) -> tuple[str, dict]:
         b.add_template(t["display_id"], t["name"], json.loads(t["layout"]), bool(t["is_default"]), id=t["id"])
     for pr in con.execute("SELECT * FROM p_presets WHERE program_id=? ORDER BY position", (pid,)):
         b.add_preset(pr["label"], pr["text"], pr["position"], id=pr["id"])
+    # per-company auto-fit defaults ride with the bundle so buses render the
+    # org's fallback look offline (Pi reads settings.autofit_defaults)
+    af = _org_autofit(con, p["organisation_id"])
+    if af:
+        b.add_setting("autofit_defaults", json.dumps(af, separators=(",", ":")))
     try:
         for gr in con.execute("SELECT * FROM p_gpio_rules WHERE program_id=? ORDER BY position", (pid,)):
             gd = dict(gr)

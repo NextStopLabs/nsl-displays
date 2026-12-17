@@ -96,17 +96,19 @@ const Preview = (() => {
     return true;
   }
   function stop() { if (raf) cancelAnimationFrame(raf); raf = 0; snap = null; }
-  function autofit(w, h) {
+  function autofit(w, h, af) {
+    af = af || {};
     const nw = Math.max(16, Math.round(w * 70 / 240)), dh = Math.max(8, Math.round(h * 25 / 40));
-    return { schema: 1, width: w, height: h, background: "#000000", page_seconds: 3,
+    return { schema: 1, width: w, height: h, background: "#000000",
+      page_seconds: af.page_seconds || 3,
       override: { mode: "replace", replaces: "dest", hide: [] },
       elements: [
-        { type: "field", field: "num", x: 0, y: 0, w: nw, h: h, font: "han-Hanover/19px/19x12-Bold-x2", colour: AMBER,
-          align: "centre", valign: "middle", scroll: "none", flash_ms: 0, page: 1, show_if: "always", scale: 1, spacing: 1 },
-        { type: "field", field: "dest", x: nw, y: 0, w: w - nw, h: dh, font: "han-Hanover/24px/24x23-Bold", colour: AMBER,
-          align: "centre", valign: "middle", scroll: "if_too_long", flash_ms: 0, page: 1, show_if: "always", scale: 1, spacing: 1 },
-        { type: "field", field: "via", x: nw, y: dh, w: w - nw, h: h - dh, font: "han-Hanover/16px/16x10-Narrow", colour: AMBER,
-          align: "centre", valign: "middle", scroll: "if_too_long", flash_ms: 0, page: 1, show_if: "has_text", scale: 1, spacing: 1 } ] };
+        { type: "field", field: "num", x: 0, y: 0, w: nw, h: h, font: af.num_font || "han-Hanover/19px/19x12-Bold-x2", colour: AMBER,
+          align: "centre", valign: "middle", scroll: "none", flash_ms: 0, page: 1, show_if: "always", scale: af.num_scale || 1, spacing: af.spacing != null ? af.spacing : 1 },
+        { type: "field", field: "dest", x: nw, y: 0, w: w - nw, h: dh, font: af.dest_font || "han-Hanover/24px/24x23-Bold", colour: AMBER,
+          align: "centre", valign: "middle", scroll: "if_too_long", flash_ms: 0, page: 1, show_if: "always", scale: 1, spacing: af.spacing != null ? af.spacing : 1 },
+        { type: "field", field: "via", x: nw, y: dh, w: w - nw, h: h - dh, font: af.via_font || "han-Hanover/16px/16x10-Narrow", colour: AMBER,
+          align: "centre", valign: "middle", scroll: "if_too_long", flash_ms: 0, page: 1, show_if: "has_text", scale: 1, spacing: af.spacing != null ? af.spacing : 1 } ] };
   }
   // One pages system: the destination's board pages (each with its own
   // via/dest) rotate with per-page seconds (page's own `seconds`, else the
@@ -315,7 +317,7 @@ const Preview = (() => {
       const cv = document.getElementById("pv-cv-" + disp.name);
       if (!cv) continue;
       const entry = (snap.layouts || {})[disp.name] || {};
-      drawOne(cv, entry.layout || autofit(disp.width_px, disp.height_px), snap.fields || {}, snap.board_override || "", secs, snap.pages);
+      drawOne(cv, entry.layout || autofit(disp.width_px, disp.height_px, snap.autofit), snap.fields || {}, snap.board_override || "", secs, snap.pages);
     }
     raf = requestAnimationFrame(loop);
   }
@@ -648,8 +650,47 @@ window.addEventListener("popstate", () => {
 // ---------- programs ----------
 async function loadAll() {
   err("");
-  await Promise.all([loadPrograms(), loadControllers(), loadAudio(), loadVoices()]);
+  await Promise.all([loadPrograms(), loadControllers(), loadAudio(), loadVoices(), loadAutofit()]);
 }
+// ---------- company auto-fit defaults ----------
+async function loadAutofit() {
+  const box = $("af-msg"); if (!box) return;
+  try {
+    const org = (S.orgs || []).find((o) => o.id === S.org);
+    $("af-org-name").textContent = org ? org.name : "your company";
+    const canEdit = org && (org.role === "owner" || org.role === "editor");
+    $("af-save").disabled = !canEdit;
+    if (!$("af-numfont").options.length) {
+      const fl = await api("/api/fonts");
+      const opts = [`<option value="">Fleet standard</option>`]
+        .concat((fl.fonts || []).map((f) => `<option value="${esc(f.id)}">${esc(f.id)} (${f.height}px)</option>`));
+      for (const id of ["af-numfont", "af-destfont", "af-viafont"]) $(id).innerHTML = opts.join("");
+    }
+    const r = await api(`/api/organisations/${encodeURIComponent(S.org)}/autofit`);
+    const d = Object.assign({}, r.fleet_defaults || {}, r.defaults || {});
+    $("af-numfont").value = r.defaults && r.defaults.num_font ? r.defaults.num_font : "";
+    $("af-destfont").value = r.defaults && r.defaults.dest_font ? r.defaults.dest_font : "";
+    $("af-viafont").value = r.defaults && r.defaults.via_font ? r.defaults.via_font : "";
+    $("af-spacing").value = d.spacing != null ? d.spacing : 1;
+    $("af-numscale").value = d.num_scale != null ? d.num_scale : 1;
+    $("af-seconds").value = d.page_seconds != null ? d.page_seconds : 3;
+    if (!canEdit) $("af-save").title = "Only owners and editors can change company defaults";
+  } catch (e) { box.textContent = String(e.message || e); }
+}
+$("af-save").addEventListener("click", async () => {
+  const box = $("af-msg");
+  try {
+    box.textContent = "";
+    await api(`/api/organisations/${encodeURIComponent(S.org)}/autofit`, { method: "PUT", body: {
+      num_font: $("af-numfont").value,
+      dest_font: $("af-destfont").value,
+      via_font: $("af-viafont").value,
+      spacing: parseInt($("af-spacing").value || "1", 10),
+      num_scale: parseInt($("af-numscale").value || "1", 10),
+      page_seconds: parseFloat($("af-seconds").value || "3") } });
+    box.textContent = "Saved. Publish a program to send the new look to your buses.";
+  } catch (e) { box.textContent = String(e.message || e); }
+});
 async function loadPrograms() {
   const r = await api("/api/programs?organisation_id=" + encodeURIComponent(S.org));
   S.programs = r.programs || [];

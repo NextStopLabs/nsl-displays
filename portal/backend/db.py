@@ -12,6 +12,7 @@ import sqlite3
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS organisations (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active',
+  autofit_defaults TEXT DEFAULT '',
   created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL,
@@ -163,7 +164,8 @@ def connect(url: str | None = None) -> sqlite3.Connection:
                        "ALTER TABLE p_gpio_rules ADD COLUMN board_source TEXT NOT NULL DEFAULT 'text'",
                        "ALTER TABLE p_gpio_rules ADD COLUMN destination_id TEXT",
                        "ALTER TABLE p_stops ADD COLUMN crs TEXT NOT NULL DEFAULT ''",
-                       "ALTER TABLE keypad_config ADD COLUMN entry_mode TEXT DEFAULT 'code'"):
+                       "ALTER TABLE keypad_config ADD COLUMN entry_mode TEXT DEFAULT 'code'",
+                       "ALTER TABLE organisations ADD COLUMN autofit_defaults TEXT DEFAULT ''"):
             try:
                 con.execute(_ddl)
                 con.commit()

@@ -318,3 +318,68 @@ def test_departure_expiry_restarts_rotation_at_page_one(tmp_path):
     assert not status["active"]
     assert c.state()["rotation_started_at"] >= exp + 5.0 - 1
     assert c.state()["rotation_started_at"] != anchored
+
+
+def test_snapshot_carries_bundled_autofit_defaults(tmp_path):
+    """Per-company auto-fit defaults bundled in the .nslprog reach the boards."""
+    import json
+    import shutil
+    import sqlite3
+
+    base = str(tmp_path / "nsl")
+    os.makedirs(base, exist_ok=True)
+    db = os.path.join(base, "controller.db")
+    init_controller_db(db)
+    prog = os.path.join(base, "programs")
+    p = str(tmp_path / "seed.nslprog")
+    # no layouts/templates in the seed: boards fall back to auto-fit
+    from nslprog import ProgramBuilder
+    b = ProgramBuilder(program_name="t")
+    b.add_display("front", 240, 40, 0)
+    s = b.add_service("1", position=0)
+    d = b.add_destination(s, "00000001", "A", dest="A", position=0)
+    b.add_stop(d, 1, "Only", is_terminus=True)
+    b.add_setting("autofit_defaults", json.dumps(
+        {"num_font": "han-Hanover/24px/24x23-Bold", "spacing": 2, "page_seconds": 5}))
+    b.build(p, 1)
+    pid = __import__("nslprog").read_meta(p)["program_id"]
+    dest = os.path.join(prog, pid, "1.nslprog")
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    shutil.copy(p, dest)
+    con = sqlite3.connect(db)
+    import datetime
+    con.execute("INSERT OR REPLACE INTO installed_programs VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (pid, 1, "t", "x", "y", dest, 10, "active", "portal",
+                 datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), None))
+    con.commit()
+    con.close()
+    c = Core(db, prog)
+    c.select_program(pid, source="test")
+    c.select_code("00000001", source="test")
+    snap = c.display_snapshot()
+    assert snap["autofit"] == {"num_font": "han-Hanover/24px/24x23-Bold", "spacing": 2, "page_seconds": 5}
+    # the driver's auto-fit fallback now uses the org fonts/spacing/seconds
+    from pi.nsl_pi.display_driver import render_output_frame
+    out = {"display_name": "front", "program_display": "front", "width_px": 240, "height_px": 40}
+    from unittest import mock
+    import pi.nsl_pi.renderer as rend
+    real_af = rend.autofit_layout
+    seen = []
+    def spy(w, h, opts=None):
+        lay = real_af(w, h, opts)
+        seen.append(lay)
+        return lay
+    with mock.patch.object(rend, "autofit_layout", spy):
+        render_output_frame(snap, out)
+    assert seen, "auto-fit fallback should have been used (no layouts/templates)"
+    lay = seen[0]
+    els = {e["field"]: e for e in lay["elements"]}
+    assert els["num"]["font"] == "han-Hanover/24px/24x23-Bold"
+    assert els["num"]["spacing"] == 2 and els["dest"]["spacing"] == 2
+    assert lay["page_seconds"] == 5
+    # programs without the settings table (old bundles) keep the fleet standard
+    snap["autofit"] = {}
+    with mock.patch.object(rend, "autofit_layout", spy):
+        render_output_frame(snap, out)
+    els = {e["field"]: e for e in seen[-1]["elements"]}
+    assert els["num"]["font"] != "han-Hanover/24px/24x23-Bold"

@@ -213,3 +213,41 @@ def test_page_seconds_build_and_validate(tmp_path):
     con.close()
     res = validate_file(p3)
     assert not res.ok and any("page_seconds" in e.code for e in res.errors), [e.code for e in res.errors]
+
+
+def test_settings_table_roundtrip_and_hash(tmp_path):
+    import json
+    import sqlite3
+
+    from nslprog import ProgramBuilder
+
+    def _mk(af):
+        b = ProgramBuilder(program_name="t")
+        b.add_display("front", 240, 40, 0)
+        s = b.add_service("1", position=0)
+        b.add_destination(s, "00000001", "A", dest="A", position=0)
+        if af:
+            b.add_setting("autofit_defaults", json.dumps(af))
+        return b
+
+    p = str(tmp_path / "s.nslprog")
+    _mk({"spacing": 2, "num_font": "han-Hanover/19px/19x12-Bold-x2"}).build(p, 1)
+    assert check_file(p).ok
+    con = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
+    rows = dict(con.execute("SELECT key, value FROM settings").fetchall())
+    con.close()
+    assert rows == {"autofit_defaults": '{"spacing": 2, "num_font": "han-Hanover/19px/19x12-Bold-x2"}'}
+    # settings are hashed content: changing them must change the content hash,
+    # so republishing after a defaults edit produces a real new version
+    h1 = content_hash_of_file(p)
+    p2 = str(tmp_path / "s2.nslprog")
+    _mk({"spacing": 3, "num_font": "han-Hanover/19px/19x12-Bold-x2"}).build(p2, 1)
+    h2 = content_hash_of_file(p2)
+    assert h1 != h2
+    # no settings = no rows, hash unaffected vs a bundle with an empty table
+    p3 = str(tmp_path / "s3.nslprog")
+    _mk(None).build(p3, 1)
+    assert check_file(p3).ok
+    con = sqlite3.connect(f"file:{p3}?mode=ro", uri=True)
+    assert con.execute("SELECT COUNT(*) FROM settings").fetchone()[0] == 0
+    con.close()

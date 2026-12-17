@@ -199,6 +199,16 @@ CREATE TABLE gpio_rules (
   position   INTEGER NOT NULL DEFAULT 0
 );
 
+-- Program-level settings (key/value strings). Optional: bundles without rows
+-- use the fleet standard. Per-company auto-fit defaults ride here as
+-- key='autofit_defaults' with a JSON value ({num_font, dest_font, via_font,
+-- spacing, num_scale, page_seconds}); the Pi applies them to the built-in
+-- auto-fit fallback on every board size.
+CREATE TABLE settings (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
 CREATE INDEX idx_destinations_service ON destinations (service_id, position);
 CREATE INDEX idx_stops_destination    ON stops (destination_id, position);
 CREATE INDEX idx_destination_pages_destination ON destination_pages (destination_id, position);

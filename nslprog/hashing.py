@@ -20,6 +20,7 @@ HASH_TABLES = [
     "layouts",
     "override_presets",
     "services",
+    "settings",
     "stops",
 ]
 
