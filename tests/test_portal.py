@@ -104,6 +104,57 @@ def test_tenant_isolation(tmp_path, monkeypatch):
     assert r.status_code == 403
 
 
+def test_pack_export_import_roundtrip(tmp_path, monkeypatch):
+    """Publish a program, export it as a .nslpack, import the pack back as a
+    new draft program (portal offline transfer, format.md 12)."""
+    c = _client(tmp_path, monkeypatch)
+    r = c.post("/api/auth/signup", data={"email": "a@x.com", "password": "secret123", "name": "A"})
+    tok, org = r.json()["token"], r.json()["organisation_id"]
+    H = {"Authorization": f"Bearer {tok}"}
+    # build a small publishable program
+    r = c.post("/api/programs", json={"organisation_id": org, "name": "Pack test"}, headers=H)
+    pid = r.json()["program_id"]
+    r = c.post(f"/api/programs/{pid}/services", json={"number": "100", "name": "s"}, headers=H)
+    sid = r.json()["service_id"]
+    r = c.post(f"/api/services/{sid}/destinations",
+               json={"code": "10000001", "name": "Burton", "via": "Branston", "dest": "BURTON"}, headers=H)
+    did = r.json()["destination_id"]
+    r = c.put(f"/api/destinations/{did}/stops",
+              json={"stops": [{"name": "A"}, {"name": "B", "is_terminus": True}]}, headers=H)
+    assert r.status_code == 200, r.text
+    r = c.post(f"/api/programs/{pid}/publish", json={"notes": "v1"}, headers=H)
+    assert r.status_code == 200, r.text
+    ver = r.json()["version"]
+    # export the pack
+    r = c.get(f"/api/programs/{pid}/versions/{ver}/export", headers=H)
+    assert r.status_code == 200, r.text
+    pack = r.content
+    assert pack[:2] == b"PK"
+    # import it back: creates a new draft program in the same org
+    r = c.post("/api/programs/import", data={"organisation_id": org},
+               files={"file": ("test.nslpack", pack, "application/zip")}, headers=H)
+    assert r.status_code == 200, r.text
+    nid = r.json()["program_id"]
+    assert nid and nid != pid
+    progs = c.get("/api/programs", params={"organisation_id": org}, headers=H).json()["programs"]
+    imp = [p for p in progs if p["id"] == nid]
+    assert imp and imp[0]["published_version"] == 0  # imported as draft
+    svcs = imp[0]["services"]
+    assert len(svcs) == 1 and svcs[0]["number"] == "100"
+    assert svcs[0]["destinations"][0]["code"] == "10000001"
+    # another org cannot import into it, and cannot export the pack
+    b = c.post("/api/auth/signup", data={"email": "b@x.com", "password": "secret123"}).json()
+    HB = {"Authorization": f"Bearer {b['token']}"}
+    r = c.get(f"/api/programs/{pid}/versions/{ver}/export", headers=HB)
+    assert r.status_code == 403
+    r = c.post("/api/programs/import", data={"organisation_id": b["organisation_id"]},
+               files={"file": ("test.nslpack", pack, "application/zip")}, headers=HB)
+    assert r.status_code == 200, r.text
+    progs_b = c.get("/api/programs", params={"organisation_id": b["organisation_id"]},
+                    headers=HB).json()["programs"]
+    assert len(progs_b) == 1  # b got their own copy, not a's
+
+
 def test_me_and_static(tmp_path, monkeypatch):
     c = _client(tmp_path, monkeypatch)
     r = c.post("/api/auth/signup", data={"email": "m@x.com", "password": "secret123", "name": "M", "org": "Org1"}).json()
@@ -686,6 +737,12 @@ def test_org_autofit_defaults_end_to_end(tmp_path, monkeypatch):
     r = c.get(f"/api/destinations/{did}/layouts/front", headers=H)
     assert r.json()["source"] == "auto-fit"
     assert r.json()["autofit"]["spacing"] == 2
+    # ... and they still ride along once a saved layout exists (the editor's
+    # Auto-fit starter button re-applies them over the saved layout)
+    c.put(f"/api/destinations/{did}/layouts/front", json={"layout": {"schema": 1, "width": 240, "height": 40}}, headers=H)
+    r = c.get(f"/api/destinations/{did}/layouts/front", headers=H)
+    assert r.json()["source"] == "destination"
+    assert r.json()["autofit"]["spacing"] == 2
     # journey preview carries them for the screen previews
     r = c.get(f"/api/destinations/{did}/preview", headers=H).json()
     assert r["autofit"]["spacing"] == 2
@@ -696,3 +753,36 @@ def test_org_autofit_defaults_end_to_end(tmp_path, monkeypatch):
     assert r["autofit"] == {}
     r = c.post(f"/api/programs/{pid}/publish", json={}, headers=H)
     assert r.json()["version"] == ver + 1
+
+
+def test_remap_old_font_ids(tmp_path, monkeypatch):
+    """Old flat font ids in saved layouts are rewritten to their current ids."""
+    from tests.test_portal import _client
+    c = _client(tmp_path, monkeypatch)
+    r = c.post("/api/auth/signup", data={"email": "f@x.com", "password": "secret123"}).json()
+    H, org = {"Authorization": f"Bearer {r['token']}"}, r["organisation_id"]
+    pid = c.post("/api/programs", json={"organisation_id": org, "name": "P"}, headers=H).json()["program_id"]
+    sid = c.post(f"/api/programs/{pid}/services", json={"number": "1"}, headers=H).json()["service_id"]
+    did = c.post(f"/api/services/{sid}/destinations",
+                 json={"code": "00000001", "name": "A"}, headers=H).json()["destination_id"]
+    old_layout = {"schema": 1, "width": 240, "height": 40, "elements": [
+        {"type": "field", "field": "num", "x": 0, "y": 0, "w": 70, "h": 40, "font": "han-1912B3E1"},
+        {"type": "field", "field": "dest", "x": 70, "y": 0, "w": 170, "h": 25, "font": "han-2423B3E1"},
+        {"type": "field", "field": "via", "x": 70, "y": 25, "w": 170, "h": 15, "font": "han-1610N2E1"},
+        {"type": "text", "text": "BUS", "x": 0, "y": 0, "w": 40, "h": 10, "font": "pixel-medium"},
+    ]}
+    r = c.put(f"/api/destinations/{did}/layouts/front", json={"layout": old_layout}, headers=H)
+    assert r.status_code == 200, r.text
+    r = c.post("/api/fonts/remap-old", headers=H)
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["ok"] and data["fonts"] == 3 and data["rows"] == 1
+    got = c.get(f"/api/destinations/{did}/layouts/front", headers=H).json()["layout"]
+    fonts = [el["font"] for el in got["elements"]]
+    assert fonts[0] == "han-Hanover/19px/19x12-Bold"
+    assert fonts[1] == "han-Hanover/24px/24x23-Bold"
+    assert fonts[2] == "han-Hanover/16px/16x10-Narrow"
+    assert fonts[3] == "pixel-medium"  # built-ins are untouched
+    # a second run is a no-op (ids are current now)
+    r2 = c.post("/api/fonts/remap-old", headers=H).json()
+    assert r2["fonts"] == 0

@@ -15,10 +15,19 @@ codes 127+ use Hanover's custom map (rendered as-is by code point).
 Fonts are 1:1 pixels - never scaled. Use font ids ``han-<PATH>`` where PATH is
 the file path without extension, using ``/`` for subfolders
 (e.g. ``han-Hanover/07px/07x05-Condensed``, ``han-Hanover/16px/16x10-Narrow``).
+
+Old files still render: destinations saved before the tree was reorganised
+reference flat names (``han-1912B3E1``, ``han-LOGO19``, ``han-johnston100-15``).
+Those are linked to the grouped tree by (1) ``aliases.json`` next to the fonts
+(explicit old id -> new id, regenerate with ``tools/link_old_fonts.py``),
+(2) a name decode (``1912B3E1`` = 19px tall, 12 wide, Bold ->
+``Hanover/19px/19x12-Bold``), and (3) plain stems matching any basename.
 """
 from __future__ import annotations
 
+import json
 import os
+import re
 
 MAGIC = {"0", "2"}
 CODES = range(32, 256)
@@ -38,6 +47,211 @@ def fonts_dir() -> str:
     if os.path.isdir(repo):
         return repo
     return sys_dir
+
+
+def _repo_fonts_dir() -> str:
+    here = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    return os.path.join(here, "HANOVERFONTS")
+
+
+_alias_cache: dict[str, dict[str, str]] = {}
+_names_cache: dict[str, dict[str, str]] = {}
+
+
+def _load_alias_file(path: str, out: dict[str, str]) -> None:
+    """Merge ``{old id: new id}`` pairs from one aliases.json into ``out``."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return
+    except Exception as e:
+        print(f"hanover: unreadable font alias file {path}: {e}", flush=True)
+        return
+    if not isinstance(data, dict):
+        print(f"hanover: font alias file {path} is not an object", flush=True)
+        return
+    for old, new in data.items():
+        if not (isinstance(old, str) and isinstance(new, str)):
+            continue
+        if old.startswith("_"):  # documentation keys like "_comment"
+            continue
+        o = old.strip()
+        n = new.strip()
+        if not o or not n:
+            continue
+        # tolerate ids pasted with the han- prefix or a .Fnt extension
+        o = o[4:] if o.lower().startswith("han-") else o
+        n = n[4:] if n.lower().startswith("han-") else n
+        if o.lower().endswith(".fnt"):
+            o = o[:-4]
+        if n.lower().endswith(".fnt"):
+            n = n[:-4]
+        if o and n:
+            out.setdefault(o.lower(), (n, o))
+
+
+def load_aliases(directory: str | None = None) -> dict[str, tuple[str, str]]:
+    """Old flat font id -> (current grouped id, old id as written), cached.
+
+    Keys are lowercased old ids; values keep the display case of both
+    sides. ``aliases.json`` in the active fonts dir wins; the repo's
+    ``HANOVERFONTS/aliases.json`` fills gaps so installs whose fonts live
+    elsewhere (``/var/lib/nsl/fonts``) still get the built-in links.
+    """
+    d = directory or fonts_dir()
+    if d not in _alias_cache:
+        out: dict[str, str] = {}
+        _load_alias_file(os.path.join(_repo_fonts_dir(), "aliases.json"), out)
+        _load_alias_file(os.path.join(d, "aliases.json"), out)
+        _alias_cache[d] = out
+    return _alias_cache[d]
+
+
+def invalidate_aliases(directory: str | None = None) -> None:
+    _alias_cache.pop(directory or fonts_dir(), None)
+
+
+def _all_stems(directory: str | None = None) -> dict[str, str]:
+    """{lowercase stem: stem as on disk} for every font file, cached."""
+    d = directory or fonts_dir()
+    if d not in _names_cache:
+        out: dict[str, str] = {}
+        for _full, rel in _iter_font_files(d):
+            stem = os.path.splitext(rel)[0]
+            out.setdefault(stem.lower(), stem)
+        _names_cache[d] = out
+    return _names_cache[d]
+
+
+_STYLE_EXPANSION = {
+    "b": "bold", "n": "narrow", "c": "condensed", "nc": "narrowcondensed",
+    "cy": "condensed-york", "rc": "rc",
+}
+
+
+def _decode_legacy(stem: str, directory: str | None = None) -> str | None:
+    """Best-effort: guess the grouped-tree id for an old flat font name.
+
+    Old collections name Hanover files ``<HH><WW><style><ver>`` with
+    trailing digits (``1912B3E1`` = 19px tall, 12 wide, Bold) and families
+    by bare size (``LOGO19``, ``han24b``, ``johnston100-15``, ``movia18``).
+    Returns the linked font id without the ``han-`` prefix, or None when
+    nothing plausible matches. Only returns ids that exist on disk.
+    """
+    s = stem.strip()
+    want_x2 = s.lower().endswith("x2") and len(s) > 2
+    if want_x2:
+        s = s[:-2]
+    low = s.lower()
+
+    stems = _all_stems(directory)
+    if not stems:
+        return None
+    # grouped stems ("hanover/19px/19x12-bold") - match on the basename,
+    # return the full stem so the id stays grouped
+    bases = {os.path.basename(k): v for k, v in stems.items()}
+    if not bases:
+        return None
+
+    def style_of(c: str) -> str:
+        base = re.sub(r"-x2$", "", c, flags=re.I)
+        m = re.match(r"^\d+x\d+-(.+)$", base, re.I)
+        return m.group(1).lower() if m else ""
+
+    def is_plain(c: str) -> bool:
+        return not re.search(r"-(alt|v2)$|-x2$", c.lower())
+
+    def choose(cands: list[str], want_w: int | None, style: str) -> str | None:
+        best = None
+        for c in cands:
+            m = re.match(r"^(\d{2})x(\d{2})-", c, re.I)
+            if not m or (want_x2 and not c.lower().endswith("-x2")):
+                continue
+            st = style_of(c)
+            score = 0
+            if want_w is not None and int(m.group(2)) == want_w:
+                score += 4
+            if style:
+                if st == style:
+                    score += 3
+                elif st.startswith(style):
+                    score += 2
+                else:
+                    continue
+            if is_plain(c):
+                score += 1
+            if want_x2 == c.lower().endswith("-x2"):
+                score += 2
+            rank = (-score, len(st), c)
+            if best is None or rank < best[0]:
+                best = (rank, c)
+        return best[1] if best else None
+
+    # families with a fixed id shape
+    sz = r"(\d{1,2})"
+    fixed = [
+        (rf"^logo{sz}$", lambda m: f"LOGO/{m[1]}px/{m[1]}x-logo"),
+        (rf"^johnston100[-_]?{sz}$", lambda m: f"Johnston100/{m[1]}x-johnston"),
+        (rf"^movia{sz}c$", lambda m: f"Movia/{m[1]}px/{m[1]}x-movia-condensed"),
+        (rf"^movia{sz}$", lambda m: f"Movia/{m[1]}px/{m[1]}x-movia"),
+        (rf"^bigbus{sz}$", lambda m: f"BigBus/{int(m[1]):02d}px/{int(m[1]):02d}x-bigbus"),
+        (rf"^stiblg{sz}$", lambda m: f"STIB/{m[1]}px/{m[1]}x32-STIB"),
+        (rf"^(\d{{2}})arialb$", lambda m: f"Hanover/{m[1]}px/{m[1]}x20-Arial-Bold"),
+        (rf"^(\d{{2}})arialn$", lambda m: f"Hanover/{m[1]}px/{m[1]}x20-Arial-Narrow"),
+    ]
+    for rx, fn in fixed:
+        m = re.match(rx, low)
+        if m:
+            want = fn(m) + ("-x2" if want_x2 else "")
+            return stems.get(want.lower())
+
+    # size-coded Hanover names: 1912B3E1 / 0705NC1E1 / 1410CYORK / f0805n
+    for low_try in (low, low[1:] if low.startswith("f") else ""):
+        if not low_try:
+            continue
+        m = re.match(r"^(\d{2})(\d{2})([a-z]+?)(\d*e?\d*)$", low_try)
+        if not m:
+            continue
+        hh, ww, letters = m.group(1), int(m.group(2)), m.group(3)
+        style = _STYLE_EXPANSION.get(letters[:2], "") or _STYLE_EXPANSION.get(letters, "")
+        cands = [k for k in bases if k.startswith(f"{hh}x")]
+        pick = choose(cands, ww, style) or choose(cands, None, style)
+        if pick:
+            return bases[pick]
+
+    # han<HH><letters>: han24b / han24rc
+    m = re.match(r"^han(\d{2})([a-z]{1,2})$", low)
+    if m:
+        style = _STYLE_EXPANSION.get(m.group(2), "")
+        cands = [k for k in bases if k.startswith(f"{m.group(1)}x")]
+        pick = choose(cands, None, style)
+        if pick:
+            return bases[pick]
+    return None
+
+
+def resolve_legacy(font_id: str, directory: str | None = None) -> str | None:
+    """Current ``han-`` id for a legacy id (aliases.json, then decode), or None.
+
+    Used by ``get_font`` and by the portal's remap-old-fonts action; returns
+    the id only (the caller decides whether to trust it as a font).
+    """
+    d = directory or fonts_dir()
+    stem = _split_id(font_id)
+    if stem.lower().endswith(".fnt"):
+        stem = stem[:-4]
+    if not stem:
+        return None
+    target_pair = load_aliases(d).get(stem.lower())
+    if target_pair:
+        target = target_pair[0]
+        if target.lower() != stem.lower():
+            return target if target.startswith("han-") else "han-" + target
+    guess = _decode_legacy(stem, d)
+    if guess:
+        return "han-" + guess
+    return None
 
 
 def parse_font(path: str) -> dict:
@@ -117,18 +331,34 @@ def list_fonts(directory: str | None = None) -> list[dict]:
                     "group": group, "path": rel,
                     "height": f["height"], "maxwidth": f["maxwidth"],
                     "glyphs": len(f["glyphs"]), "coverage": cov})
+    # surface the old ids that link here (aliases.json) so editors can show
+    # "also known as han-1912B3E1"
+    legacy: dict[str, list[str]] = {}
+    for _new, old in load_aliases(d).values():
+        base = _new[4:] if _new.lower().startswith("han-") else _new
+        legacy.setdefault(base, []).append("han-" + old)
+    for e in out:
+        old_ids = legacy.get(e["id"][4:], [])
+        if old_ids:
+            e["legacy_ids"] = sorted(old_ids)
     out.sort(key=lambda e: e["id"].lower())
     return out
 
 
-def get_font(font_id: str, directory: str | None = None) -> dict:
+def get_font(font_id: str, directory: str | None = None, _depth: int = 0) -> dict:
     """Look up a font by id (case-insensitive). Cached.
 
     Accepts grouped ids (``han-Hanover/16px/16x10-N``) and, for backwards
     compatibility with layouts saved before folders existed, plain stems
     (``han-16x10-N``) which match the first file with that basename.
+    Anything else (old flat collection names like ``han-1912B3E1`` or
+    ``han-LOGO19``, ids pasted with ``.Fnt`` or backslashes) is linked to
+    the current tree via ``aliases.json`` and the name decode, so old
+    destination files keep rendering the font they were designed with.
     """
     stem = _split_id(font_id)
+    if stem.lower().endswith(".fnt"):
+        stem = stem[:-4]
     key = (directory or fonts_dir()) + "\x00" + stem.lower()
     if key not in _cache:
         d = directory or fonts_dir()
@@ -145,6 +375,16 @@ def get_font(font_id: str, directory: str | None = None) -> dict:
                     fallback = full
             if match is None:
                 match = fallback
+        if match is None and _depth < 3:
+            linked = resolve_legacy(stem, d)
+            if linked and linked.lower() != ("han-" + stem).lower():
+                try:
+                    linked_font = get_font(linked, directory, _depth + 1)
+                except KeyError:
+                    linked_font = None
+                if linked_font is not None:
+                    _cache[key] = linked_font
+                    return linked_font
         if match is None:
             raise KeyError(f"unknown Hanover font {font_id!r} in {d}")
         parsed = parse_font(match)
@@ -178,6 +418,10 @@ def invalidate(font_id: str, directory: str | None = None):
         ks = k[len(prefix):]
         if ks == stem.lower() or os.path.basename(ks) == want_base:
             _cache.pop(k, None)
+    # a new/changed file can change how legacy ids decode, drop those too
+    d = directory or fonts_dir()
+    _names_cache.pop(d, None)
+    invalidate_aliases(d)
 
 
 def warn_once_unknown(font_id: str):

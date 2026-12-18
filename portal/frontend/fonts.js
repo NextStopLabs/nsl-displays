@@ -15,7 +15,8 @@
     $("tab-fonts").innerHTML = `
     <div id="fe-mount"></div>
     <div class="group"><div class="grouptitle">Font previewer</div><span id="ft-init"></span>
-      <p class="hint">Every Hanover bitmap font (<span class="kbd">han-…</span> ids for layouts) plus the built-in pixel fonts, drawn with the real glyphs. Click a row to copy its id.</p>
+      <button id="ft-remap" class="tool" style="float:right" title="Rewrite old font ids (han-1912B3E1, han-LOGO19…) in all saved layouts to their current ids">Link old font ids</button>
+      <p class="hint">Every Hanover bitmap font (<span class="kbd">han-…</span> ids for layouts) plus the built-in pixel fonts, drawn with the real glyphs. Click a row to copy its id. Old font ids from before the folders still render, and <b>Link old font ids</b> rewrites saved destinations to the current ids.</p>
       <div class="row">
         <div class="col"><label for="ft-text">Sample text</label><input id="ft-text" value="Burton 100 via Branston"></div>
         <div style="flex:0 0 110px"><label for="ft-scale">Preview zoom</label><select id="ft-scale"><option value="2">×2</option><option value="3" selected>×3</option><option value="4">×4</option></select></div>
@@ -29,6 +30,21 @@
     </div>`;
     for (const id of ["ft-text", "ft-scale", "ft-sort", "ft-filter", "ft-full"])
       $(id).addEventListener("input", () => { S.filter = $("ft-filter").value.toLowerCase(); S.sort = $("ft-sort").value; paint(); });
+    $("ft-remap").onclick = async () => {
+      const b = $("ft-remap");
+      $("ft-err").textContent = "";
+      b.disabled = true;
+      try {
+        const d = await api("/api/fonts/remap-old", { method: "POST" });
+        $("ft-count").textContent = d.fonts
+          ? `Rewrote ${d.fonts} old font id(s) across ${d.rows} saved layout(s).`
+          : "No old font ids in saved layouts - nothing to rewrite.";
+      } catch (e) {
+        $("ft-err").textContent = "Remap failed: " + String(e.message || e);
+      } finally {
+        b.disabled = false;
+      }
+    };
     if (window.FontEdit) FontEdit.mount($("fe-mount"));
     load();
   } };
@@ -81,8 +97,10 @@
   }
 
   function fontRow(f) {
+    const legacy = (f.legacy_ids || []).length
+      ? ` <span class="hint" title="Old font ids that still resolve to this font">old: ${esc(f.legacy_ids.join(", "))}</span>` : "";
     return `<div class="group" data-font="${esc(f.id)}" style="cursor:pointer;margin:6px 0" title="Click to copy ${esc(f.id)}">
-        <b>${esc(f.stem || f.name || f.id)}</b> <span class="hint">${esc(f.id)} · ${f.height}px · ${f.coverage || 0}/95 ASCII · ${f.glyphs || 0} glyphs</span>
+        <b>${esc(f.stem || f.name || f.id)}</b> <span class="hint">${esc(f.id)} · ${f.height}px · ${f.coverage || 0}/95 ASCII · ${f.glyphs || 0} glyphs</span>${legacy}
         <span style="float:right"><button class="tool" data-edit="${esc(f.id)}">Edit</button></span>
         <div><canvas data-cv="${esc(f.id)}" style="background:#000;max-width:100%"></canvas></div>
       </div>`;

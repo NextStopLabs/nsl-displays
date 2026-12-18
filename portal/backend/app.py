@@ -1551,13 +1551,16 @@ def get_layout(did: str, display: str, u: dict = Depends(current_user)):
         raise HTTPException(404, "no display")
     row = con.execute("SELECT layout FROM p_layouts WHERE destination_id=? AND display_id=?",
                       (did, disp["id"])).fetchone()
+    # autofit always rides along: the editor's Auto-fit starter button uses it
+    # even when a saved layout/template exists (loaded + overwritten on click)
+    af = _org_autofit(con, d["organisation_id"])
     if row:
-        return {"layout": json.loads(row[0]), "source": "destination"}
+        return {"layout": json.loads(row[0]), "source": "destination", "autofit": af}
     t = con.execute("SELECT layout FROM p_templates WHERE program_id=? AND display_id=? AND is_default=1",
                     (d["program_id"], disp["id"])).fetchone()
     if t:
-        return {"layout": json.loads(t[0]), "source": "template"}
-    return {"layout": None, "source": "auto-fit", "autofit": _org_autofit(con, d["organisation_id"])}
+        return {"layout": json.loads(t[0]), "source": "template", "autofit": af}
+    return {"layout": None, "source": "auto-fit", "autofit": af}
 
 
 @app.get("/api/destinations/{did}/preview")
@@ -1950,6 +1953,102 @@ def upload_font(file: UploadFile = File(...), group: str = Form(""), u: dict = D
     return {"id": fid, "height": parsed["height"], "maxwidth": parsed["maxwidth"],
             "group": "/".join(segments),
             "overwritten": overwritten, "saved_to": dest}
+
+
+@app.post("/api/fonts/remap-old")
+def remap_old_fonts(u: dict = Depends(current_user)):
+    """Rewrite legacy font ids in saved layouts to their current ids.
+
+    Old destination files reference fonts by the flat names used before the
+    tree was reorganised (``han-1912B3E1`` etc.). Rendering already links
+    them via ``aliases.json``/the name decode; this rewrites the stored
+    layouts so the ids are current everywhere and show up in the editor.
+    Owner/editor only.
+    """
+    rows = db().execute(
+        "SELECT 1 FROM memberships WHERE user_id=? AND role IN ('owner','editor')", (u["id"],)).fetchone()
+    if not rows:
+        raise HTTPException(403, "editor role required")
+    from nsl_pi import hanover as _han
+    con = db()
+    FONT_KEYS = ("font", "num_font", "dest_font", "via_font")
+
+    def fix_value(v):
+        """Current id for a font value, or (v, False) when nothing to do."""
+        if not (isinstance(v, str) and v.startswith("han-")):
+            return v, False
+        try:
+            linked = _han.resolve_legacy(v)
+        except Exception:
+            linked = None
+        if linked and linked != v:
+            try:
+                _han.get_font(linked)  # only rewrite to a font that exists
+            except KeyError:
+                linked = None
+        if linked and linked != v:
+            return linked, True
+        # plain-stem ids (pre-reorg layouts) -> their grouped id
+        try:
+            canonical = _han.get_font(v)["id"]
+        except KeyError:
+            return v, False
+        if canonical != v and "/" in canonical:
+            return canonical, True
+        return v, False
+
+    def fix_node(o):
+        n = 0
+        if isinstance(o, dict):
+            for k, v in list(o.items()):
+                if k in FONT_KEYS and isinstance(v, str):
+                    nv, did = fix_value(v)
+                    if did:
+                        o[k] = nv
+                        n += 1
+                else:
+                    n += fix_node(v)
+        elif isinstance(o, list):
+            for i, v in enumerate(o):
+                if isinstance(v, str):
+                    nv, did = fix_value(v)
+                    if did:
+                        o[i] = nv
+                        n += 1
+                else:
+                    n += fix_node(v)
+        return n
+
+    changed_rows: list[dict] = []
+    for table in ("p_layouts", "p_templates"):
+        for rid, layout in con.execute(f"SELECT id, layout FROM {table}").fetchall():
+            try:
+                obj = json.loads(layout)
+            except Exception:
+                continue
+            n = fix_node(obj)
+            if n:
+                con.execute(f"UPDATE {table} SET layout=? WHERE id=?",
+                            (json.dumps(obj), rid))
+                changed_rows.append({"table": table, "id": rid, "fonts": n})
+    af_rows = 0
+    for org, raw in con.execute("SELECT id, autofit_defaults FROM organisations").fetchall():
+        if not raw:
+            continue
+        try:
+            obj = json.loads(raw)
+        except Exception:
+            continue
+        n = fix_node(obj)
+        if n:
+            con.execute("UPDATE organisations SET autofit_defaults=? WHERE id=?",
+                        (json.dumps(obj, separators=(",", ":")), org))
+            af_rows += 1
+            changed_rows.append({"table": "organisations", "id": org, "fonts": n})
+    con.commit()
+    return {"ok": True,
+            "rows": len(changed_rows), "fonts": sum(r["fonts"] for r in changed_rows),
+            "changes": changed_rows}
 
 # ---------- audio + voices (upload / Piper stub) ----------
 def _slugify_clip(name: str) -> str:

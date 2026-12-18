@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 
@@ -171,3 +172,76 @@ def test_autofit_hanover_defaults_render():
                            {"num": "100", "via": "Branston", "dest": "BURTON"}, now=0.0)
         assert img.size == (w, h)
         assert sum(1 for px in img.getdata() if px[:3] != (0, 0, 0)) > 50
+
+
+def test_legacy_font_ids_resolve():
+    """Old flat collection names link to the grouped tree (aliases.json + decode)."""
+    # ids straight out of pre-reorg destination files (see dev.db layouts)
+    linked = {
+        "han-1912B3E1": "han-Hanover/19px/19x12-Bold",
+        "han-2423B3E1": "han-Hanover/24px/24x23-Bold",
+        "han-1610N2E1": "han-Hanover/16px/16x10-Narrow",
+        "han-LOGO19": "han-LOGO/19px/19x-logo",
+        "han-johnston100-15": "han-Johnston100/15x-johnston",
+        "han-movia18": "han-Movia/18px/18x-movia",
+        "han-bigbus8": "han-BigBus/08px/08x-bigbus",
+        "han-19ArialB": "han-Hanover/19px/19x20-Arial-Bold",
+    }
+    for old, want in linked.items():
+        f = hanover.get_font(old, FONTS_DIR)  # raises when unlinked
+        assert f["id"] == want, old
+        assert f["height"] > 0
+    # x2 variants stay x2; sizes survive the link
+    assert hanover.get_font("han-1912B3E1x2", FONTS_DIR)["id"] == "han-Hanover/19px/19x12-Bold-x2"
+    # decode fallback handles names that are not in aliases.json
+    assert hanover.resolve_legacy("han-1210B2E1", FONTS_DIR) == "han-Hanover/12px/12x10-Bold"
+    # ids pasted with .Fnt or backslashes still work
+    assert hanover.get_font("han-Hanover\\19px\\19x12-Bold.Fnt", FONTS_DIR)["id"] \
+        == "han-Hanover/19px/19x12-Bold"
+    # nothing plausible -> unknown, as before
+    try:
+        hanover.get_font("han-definitely-not-a-font", FONTS_DIR)
+        raise AssertionError("expected KeyError")
+    except KeyError:
+        pass
+
+
+def test_legacy_alias_file(tmp_path):
+    """aliases.json in the fonts dir links old ids; invalidate refreshes it."""
+    real = hanover.get_font("han-Hanover/19px/19x12-Bold", FONTS_DIR)
+    d = tmp_path / "fonts"
+    d.mkdir()
+    (d / "Hanover").mkdir()
+    (d / "Hanover" / "19px").mkdir()
+    import shutil
+    shutil.copy(os.path.join(FONTS_DIR, "Hanover", "19px", "19x12-Bold.Fnt"),
+                d / "Hanover" / "19px" / "19x12-Bold.Fnt")
+    with open(d / "aliases.json", "w") as f:
+        json.dump({"1912B3E1": "Hanover/19px/19x12-Bold", "old-logo": "LOGO/19px/19x-logo"}, f)
+    f = hanover.get_font("han-1912B3E1", str(d))
+    assert f["id"] == "han-Hanover/19px/19x12-Bold"
+    assert f["height"] == real["height"]
+    # alias values tolerate a han- prefix / .Fnt suffix pasted in
+    hanover.invalidate_aliases(str(d))
+    with open(d / "aliases.json", "w") as f2:
+        json.dump({"han-1912B3E1.Fnt": "han-Hanover/19px/19x12-Bold.Fnt"}, f2)
+    hanover.invalidate_aliases(str(d))
+    assert hanover.get_font("han-1912B3E1", str(d))["id"] == "han-Hanover/19px/19x12-Bold"
+    # removing the fonts-dir alias: the repo's built-in seed aliases.json
+    # still fills the gap (that is the point of shipping one)
+    (d / "aliases.json").unlink()
+    hanover.invalidate_aliases(str(d))
+    assert hanover.get_font("han-1912B3E1", str(d))["id"] == "han-Hanover/19px/19x12-Bold"
+    # an id that no alias (repo seed included) covers stays unknown
+    try:
+        hanover.get_font("han-old-logo", str(d))
+        raise AssertionError("expected KeyError")
+    except KeyError:
+        pass
+    # list_fonts surfaces the old ids next to their font
+    import json as _json
+    with open(d / "aliases.json", "w") as f3:
+        _json.dump({"1912B3E1": "Hanover/19px/19x12-Bold"}, f3)
+    hanover.invalidate_aliases(str(d))
+    row = next(e for e in hanover.list_fonts(str(d)) if e["id"] == "han-Hanover/19px/19x12-Bold")
+    assert row.get("legacy_ids") == ["han-1912b3e1"] or row.get("legacy_ids") == ["han-1912B3E1"]
