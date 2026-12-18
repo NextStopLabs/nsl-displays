@@ -104,6 +104,8 @@
               <div class=col><label for=np-name>New program name <span class=req>(required)</span></label><input id=np-name></div>
               <div style="flex:0 0 140px"><label for=np-width>Logical width (px)</label><input id=np-width type=number value=240></div>
               <div style="align-self:end"><button id=btn-newprog class=primary>New program</button></div>
+              <div style="align-self:end"><input id=import-pack-file type=file accept=".nslpack" style="display:none">
+                <button id=btn-import-pack title="Import an exported .nslpack (program + audio) as a new draft">Import .nslpack</button></div>
             </div>
             <div class=prog-list>
               <table><thead><tr><th>Program</th><th>Published</th><th>Actions</th></tr></thead><tbody id=progrows></tbody></table>

@@ -667,10 +667,19 @@ async function loadAutofit() {
       for (const id of ["af-numfont", "af-destfont", "af-viafont"]) $(id).innerHTML = opts.join("");
     }
     const r = await api(`/api/organisations/${encodeURIComponent(S.org)}/autofit`);
+    // A saved id that is not in the server list (e.g. a legacy flat font id)
+    // must still display - append it rather than silently showing nothing.
+    const setFont = (id, v) => {
+      const s = $(id);
+      if (v && ![...s.options].some((o) => o.value === v))
+        s.insertAdjacentHTML("beforeend",
+          `<option value="${esc(v)}">${esc(String(v).replace(/^han-/, ""))} (legacy)</option>`);
+      s.value = v || "";
+    };
+    setFont("af-numfont", r.defaults && r.defaults.num_font ? r.defaults.num_font : "");
+    setFont("af-destfont", r.defaults && r.defaults.dest_font ? r.defaults.dest_font : "");
+    setFont("af-viafont", r.defaults && r.defaults.via_font ? r.defaults.via_font : "");
     const d = Object.assign({}, r.fleet_defaults || {}, r.defaults || {});
-    $("af-numfont").value = r.defaults && r.defaults.num_font ? r.defaults.num_font : "";
-    $("af-destfont").value = r.defaults && r.defaults.dest_font ? r.defaults.dest_font : "";
-    $("af-viafont").value = r.defaults && r.defaults.via_font ? r.defaults.via_font : "";
     $("af-spacing").value = d.spacing != null ? d.spacing : 1;
     $("af-numscale").value = d.num_scale != null ? d.num_scale : 1;
     $("af-seconds").value = d.page_seconds != null ? d.page_seconds : 3;
@@ -731,6 +740,21 @@ $("btn-newprog").addEventListener("click", async () => {
   try {
     await api("/api/programs", { method: "POST", body: { organisation_id: S.org, name: $("np-name").value, px_width: parseInt($("np-width").value || "240", 10) } });
     $("np-name").value = ""; await loadPrograms();
+  } catch (e) { err(String(e.message || e)); }
+});
+$("btn-import-pack").addEventListener("click", () => $("import-pack-file").click());
+$("import-pack-file").addEventListener("change", async () => {
+  const f = $("import-pack-file").files[0];
+  $("import-pack-file").value = "";
+  if (!f) return;
+  err("");
+  try {
+    const fd = new FormData();
+    fd.append("organisation_id", S.org);
+    fd.append("file", f);
+    const r = await api("/api/programs/import", { method: "POST", body: fd });
+    await loadPrograms();
+    if (r && r.program_id) await goProgram(r.program_id);
   } catch (e) { err(String(e.message || e)); }
 });
 

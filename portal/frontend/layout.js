@@ -360,6 +360,59 @@ const LayoutEditor = (() => {
   }
   function cssAlign(a) { return a === "centre" || a === "center" ? "center" : (a === "right" ? "right" : "left"); }
 
+  // ---------- Photoshop-style alignment guides ----------
+  // While dragging/resizing, the moved edges/centre are compared with other
+  // elements' edges/centre and the display's edges/centre. Within SNAP px the
+  // element snaps and a magenta guide line is drawn at the shared line.
+  const SNAP = 3;
+  let guides = { v: [], h: [] };
+  function clearGuides() { guides = { v: [], h: [] }; }
+  function guideTargets(skipEl) {
+    const lay = ed.lay;
+    const vs = [0, lay.width / 2, lay.width];
+    const hs = [0, lay.height / 2, lay.height];
+    for (const e of (lay.elements || [])) {
+      if (e === skipEl) continue;
+      vs.push(e.x, e.x + e.w / 2, e.x + e.w);
+      hs.push(e.y, e.y + e.h / 2, e.y + e.h);
+    }
+    return { vs, hs };
+  }
+  function snapAxis(edges, targets) {
+    let best = null;
+    for (const p of edges) {
+      for (const t of targets) {
+        const d = t - p;
+        if (Math.abs(d) <= SNAP && (!best || Math.abs(d) < Math.abs(best.d))) best = { d, t };
+      }
+    }
+    return best;
+  }
+  function matchedLines(edges, targets, out) {
+    for (const p of edges) {
+      for (const t of targets) {
+        if (Math.abs(t - p) < 0.5 && out.indexOf(t) < 0) out.push(t);
+      }
+    }
+  }
+  function applySnap(el, mode) {
+    clearGuides();
+    const { vs, hs } = guideTargets(el);
+    if (mode === "move") {
+      const bx = snapAxis([el.x, el.x + el.w / 2, el.x + el.w], vs);
+      const by = snapAxis([el.y, el.y + el.h / 2, el.y + el.h], hs);
+      if (bx) el.x += bx.d;
+      if (by) el.y += by.d;
+    } else { // resize: the moving bottom-right corner snaps
+      const bx = snapAxis([el.x + el.w], vs);
+      const by = snapAxis([el.y + el.h], hs);
+      if (bx) el.w = Math.max(1, el.w + bx.d);
+      if (by) el.h = Math.max(1, el.h + by.d);
+    }
+    matchedLines([el.x, el.x + el.w / 2, el.x + el.w], vs, guides.v);
+    matchedLines([el.y, el.y + el.h / 2, el.y + el.h], hs, guides.h);
+  }
+
   // ---------- editor canvas (clean boxes) ----------
   function drawEditor() {
     if (!ed) return;
@@ -397,6 +450,12 @@ const LayoutEditor = (() => {
         g.fillRect((el.x + el.w) * scale - 5, (el.y + el.h) * scale - 5, 10, 10);
       }
     });
+    // Smart guides on top, Photoshop magenta, half-pixel offset for a crisp line
+    if (guides.v.length || guides.h.length) {
+      g.strokeStyle = "#ff00ff"; g.lineWidth = 1;
+      for (const x of guides.v) { g.beginPath(); g.moveTo(Math.round(x * scale) + .5, 0); g.lineTo(Math.round(x * scale) + .5, cv.height); g.stroke(); }
+      for (const y of guides.h) { g.beginPath(); g.moveTo(0, Math.round(y * scale) + .5); g.lineTo(cv.width, Math.round(y * scale) + .5); g.stroke(); }
+    }
   }
 
   // ---------- LED preview ----------
@@ -567,7 +626,13 @@ const LayoutEditor = (() => {
       ...[...groups.keys()].sort().map((k) => ({ key: k, label: groups.get(k) }))
     ];
     const sel = fontSizeKey(selectedFont);
-    return sizes.map((s) => `<option value="${esc(s.key)}"${s.key === sel ? " selected" : ""}>${esc(s.label)}</option>`).join("");
+    let opts = sizes.map((s) => `<option value="${esc(s.key)}"${s.key === sel ? " selected" : ""}>${esc(s.label)}</option>`);
+    // A font id from the file that no size group covers (e.g. a legacy flat
+    // id) must still show as selected - not silently fall through to the
+    // first option.
+    if (selectedFont && !sizes.some((s) => s.key === sel))
+      opts.unshift(`<option value="${esc(selectedFont)}" selected>${esc(legacyLabel(selectedFont))}</option>`);
+    return opts.join("");
   }
   function fontStyleOptions(selectedFont) {
     const size = fontSizeKey(selectedFont);
@@ -581,10 +646,23 @@ const LayoutEditor = (() => {
     const digits = numeric ? size.replace(/^han-/, "") : "";
     const han = (ed.hanIds || []).filter((f) => typeof f === "string" &&
       (numeric ? fontBase(f).startsWith(digits) : fontSizeKey(f) === size));
-    return han.map((f) => {
+    let opts = han.map((f) => {
       const label = styleLabel(f);
       return `<option value="${esc(f)}"${f === selectedFont ? " selected" : ""}>${esc(label)}</option>`;
-    }).join("");
+    });
+    // The font in the file may be a legacy flat id that is not in the
+    // server list (rendering resolves it); keep it selected instead of
+    // defaulting to the first style in the group.
+    if (selectedFont && !han.includes(selectedFont))
+      opts.unshift(`<option value="${esc(selectedFont)}" selected>${esc(legacyLabel(selectedFont))}</option>`);
+    return opts.join("");
+  }
+  function legacyLabel(font) {
+    // Dropdown label for an id that is not in the server font list.
+    const known = (ed.hanIds || []).includes(font);
+    if (known) return styleLabel(font);
+    const stem = String(font || "").replace(/^han-/, "");
+    return hanover.isHan(font) ? `${stem} (legacy)` : stem;
   }
   function styleSuffix(font) {
     // For numeric ids return the part after the leading two digits;
@@ -703,6 +781,15 @@ const LayoutEditor = (() => {
         v = Math.min(10, Math.max(0, parseFloat(v || "0") || 0));
       if (k === "font-size") {
         const styles = stylesForSize(v);
+        // Keep the element's own family when the size group spans folders
+        // (BigBus, Johnston100… also share sizes); Hanover beats the rest.
+        const prevFolder = String(el.font || "").replace(/^han-/, "").split("/").slice(0, -1).join("/");
+        const rank = (f) => {
+          const folder = String(f).replace(/^han-/, "").split("/").slice(0, -1).join("/");
+          if (prevFolder && folder === prevFolder) return 0;
+          return folder === "Hanover" ? 1 : 2;
+        };
+        styles.sort((a, b) => rank(a) - rank(b) || (a < b ? -1 : 1));
         const newFont = styles[0] || v;
         if (el.font === newFont) return;
         el.font = newFont;
@@ -835,6 +922,9 @@ const LayoutEditor = (() => {
       const el = ed.lay.elements[ed.sel];
       if (drag.mode === "move") { el.x = p.x - drag.dx; el.y = p.y - drag.dy; }
       else { el.w = Math.max(1, p.x - el.x + 1); el.h = Math.max(1, p.y - el.y + 1); }
+      // Photoshop-style: snap to other elements / display centre & edges,
+      // and keep the magenta guide lines on screen while the drag lasts
+      if (el) applySnap(el, drag.mode);
       drawEditor();
     };
     cv.onmouseup = () => {
@@ -842,6 +932,7 @@ const LayoutEditor = (() => {
         const el = ed.lay.elements[ed.sel];
         el.x = Math.round(el.x); el.y = Math.round(el.y);
         el.w = Math.round(el.w); el.h = Math.round(el.h);
+        clearGuides();
         renderProps(); drawEditor();
       }
       drag = null;
@@ -970,7 +1061,7 @@ const LayoutEditor = (() => {
 
         <!-- CENTER: canvas + preview -->
         <div class=lay-canvas>
-          <div class=group style="margin-top:0"><div class=grouptitle>Edit canvas <span class=hint>click selects, drag moves, corner resizes</span></div>
+          <div class=group style="margin-top:0"><div class=grouptitle>Edit canvas <span class=hint>click selects, drag moves, corner resizes · magenta lines snap edges/centre to other elements &amp; display centre</span></div>
             <canvas id=lay-canvas style="cursor:crosshair"></canvas>
           </div>
           <div class=group><div class=grouptitle>Live LED preview <span id=lay-page class=hint></span></div>

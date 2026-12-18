@@ -199,7 +199,7 @@ pre{background:var(--field);color:var(--ink);padding:10px;border:var(--bevel);bo
 .lay-shell{display:grid;grid-template-columns:260px 1fr 280px;gap:12px;align-items:start}
 .lay-tools,.lay-props{background:var(--chrome);border:var(--bevel);padding:12px}
 .lay-canvas{background:var(--chrome);border:var(--bevel);padding:12px;text-align:center;min-width:0}
-.lay-canvas canvas{display:block;margin:0 auto;background:#141414;cursor:crosshair;width:auto;height:auto;max-width:100%;border:1px solid #333}
+.lay-canvas canvas{display:block;margin:15px auto 0;background:#141414;cursor:crosshair;width:auto;height:auto;max-width:100%;border:1px solid #333}
 .lay-preview{background:#0a0a0a;border:3px inset #555;display:inline-block;padding:6px}
 .lay-preview canvas{display:block;margin:0 auto;image-rendering:pixelated;width:auto;height:auto;max-width:100%}
 .lay-status{font-size:12px;color:var(--muted);margin-top:6px}
