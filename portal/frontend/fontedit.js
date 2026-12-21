@@ -1,25 +1,27 @@
-/* Hanover font editor: edit glyphs 1:1, import/export .Fnt and .BDF.
+/* Hanover font editor: edit glyphs 1:1, import/export .Fnt and .BDF,
+   with an optional local-font trace background under the grid.
    Mounted inside the Fonts tab by fonts.js (window.FontEdit.mount). */
 "use strict";
 (function () {
-  const ED = { model: null, code: 65, undo: [], clip: null, isNew: false, brush: "pen" };
+  const ED = { model: null, code: 65, undo: [], clip: null, isNew: false, brush: "pen", bg: null, bgFace: null, bgCache: null };
   let mountEl = null;
   const $ = (id) => document.getElementById(id);
 
   window.FontEdit = {
   pure: { blank, fromFntText, toFntText, fromBDF, toBDF, doubleModel, resizeModel,
-    lineCells, rectCells, ellipseCells, floodCells },
+    lineCells, rectCells, ellipseCells, floodCells, bgBitmapCells },
   mount(el) {
     mountEl = el;
     el.innerHTML = `
     <div class="group"><div class="grouptitle">Font editor (.Fnt / .BDF)</div>
-      <p class="hint">Pick an existing font, start a new one, or import a file. Click squares to draw (drag paints). Advance width is the red line. <b>Pen</b> toggles, <b>right-click</b> erases, <b>Shift+drag</b> draws a straight line. Shape tools preview until you release. <b>×2 upscale</b> doubles the loaded font into a new font you can fix up pixel by pixel. Use it then Download or Upload to the portal.</p>
+      <p class="hint">Pick an existing font, start a new one, or import a file. Click squares to draw (drag paints). Advance width is the red line. <b>Pen</b> toggles, <b>right-click</b> erases, <b>Shift+drag</b> draws a straight line. Shape tools preview until you release. <b>×2 upscale</b> doubles the loaded font into a new font you can fix up pixel by pixel. Use it then Download or Upload to the portal. <b>Trace background</b> loads a local font file (or an installed system font family) behind the grid so you can trace its glyphs; nudge X/Y to line it up.</p>
       <div class="row">
         <div class="col"><label for="fe-src">Existing font</label><select id="fe-src"><option value="">(loading…)</option></select></div>
         <div style="align-self:end" class="row"><button id="fe-load">Load</button><button id="fe-new">New</button><button id="fe-x2" title="Double the loaded font into a new font for manual touch-up">×2 upscale</button>
         <button id="fe-imp-fnt">Import .Fnt</button><button id="fe-imp-bdf">Import .BDF</button></div>
       </div>
       <input id="fe-file" type="file" accept=".Fnt,.fnt,.bdf,.BDF" style="display:none">
+      <input id="fe-bg-file" type="file" accept=".Fnt,.fnt,.bdf,.BDF,.ttf,.TTF,.otf,.OTF,.woff,.WOFF,.woff2,.WOFF2" style="display:none">
       <div class="row">
         <div class="col"><label for="fe-stem">Font name (stem → id han-…)</label><input id="fe-stem"></div>
         <div class="col"><label for="fe-group">Folder (group, e.g. Hanover/16px)</label><input id="fe-group" placeholder="Hanover/16px"></div>
@@ -33,6 +35,22 @@
         <div><label>Glyph <span id="fe-glabel" class="kbd">A 65</span></label>
           <canvas id="fe-grid" style="background:#000;cursor:crosshair;image-rendering:pixelated"></canvas>
           <div class="row"><div class="col"><label for="fe-adv">Advance width <span id="fe-advv"></span></label><input id="fe-adv" type="range" min="0" max="19" value="0"></div></div>
+          <div class="row"><div class="col"><label>Trace background <span id="fe-bg-name" class="hint">none</span></label>
+            <div class="row" style="margin-top:0">
+              <button id="fe-bg-load" class="tool" title="Load a local font behind the grid to trace over (.Fnt, .BDF, .ttf, .otf, .woff)">Load…</button>
+              <button id="fe-bg-clear" class="tool">Clear</button>
+              <label style="font-weight:normal"><input type="checkbox" id="fe-bg-show" checked style="width:auto"> Show</label>
+            </div>
+            <div class="row" style="margin-top:0">
+              <div style="flex:0 0 130px"><label for="fe-bg-op">Opacity <span id="fe-bg-opv">35%</span></label><input id="fe-bg-op" type="range" min="5" max="100" value="35"></div>
+              <div style="flex:0 0 84px"><label for="fe-bg-x">Offset X</label><input id="fe-bg-x" type="number" value="0"></div>
+              <div style="flex:0 0 84px"><label for="fe-bg-y">Offset Y</label><input id="fe-bg-y" type="number" value="0"></div>
+            </div>
+            <div class="row" style="margin-top:0">
+              <div class="col"><label for="fe-bg-sys">System font</label><input id="fe-bg-sys" list="fe-bg-sys-list" placeholder="family name, e.g. Helvetica"><datalist id="fe-bg-sys-list"></datalist></div>
+              <div style="align-self:end"><button id="fe-bg-use" class="tool" title="Trace the glyphs of an installed font family">Use</button><button id="fe-bg-pick" class="tool" title="List the fonts installed on this computer (Chrome/Edge)">List installed…</button></div>
+            </div>
+          </div></div>
         </div>
         <div class="col"><label>Tools</label>
           <div class="row" style="margin-top:0">
@@ -400,6 +418,86 @@
         ED.code = 65; ED.undo = [];
       } catch (ex) { err("Import failed: " + String(ex.message || ex)); }
     });
+    $("fe-bg-load").onclick = () => $("fe-bg-file").click();
+    $("fe-bg-clear").onclick = () => {
+      ED.bg = null; ED.bgCache = null;
+      if (ED.bgFace) { document.fonts.delete(ED.bgFace); ED.bgFace = null; }
+      $("fe-bg-name").textContent = "none";
+      drawGrid();
+    };
+    for (const id of ["fe-bg-show", "fe-bg-op", "fe-bg-x", "fe-bg-y"])
+      $(id).addEventListener("input", () => {
+        if (id === "fe-bg-op") $("fe-bg-opv").textContent = $("fe-bg-op").value + "%";
+        ED.bgCache = null;
+        drawGrid();
+      });
+    // A trace background has nothing to show under until a glyph grid
+    // exists, so start one (sized to the background when we know it).
+    const ensureTraceGrid = (h, w) => {
+      if (M()) return "";
+      const H = Math.max(4, Math.min(64, h || parseInt($("fe-h").value || "19", 10)));
+      const W = Math.max(1, Math.min(64, w || parseInt($("fe-w").value || "19", 10)));
+      ED.model = blank("traced", H, W); ED.isNew = true; ED.code = 65; ED.undo = [];
+      afterLoad("");
+      return ` Started a new ${W}×${H} font to trace into.`;
+    };
+    $("fe-bg-file").addEventListener("change", async (e) => {
+      const f = e.target.files && e.target.files[0];
+      e.target.value = "";
+      if (!f) return;
+      err(""); msg("");
+      try {
+        if (/\.(ttf|otf|woff2?)$/i.test(f.name)) {
+          // Vector font: hand it to the browser as a private FontFace and
+          // rasterise the current glyph into the grid when drawing.
+          const family = "fe-bg-" + Date.now().toString(36);
+          const face = new FontFace(family, await f.arrayBuffer());
+          await face.load();
+          document.fonts.add(face);
+          if (ED.bgFace) document.fonts.delete(ED.bgFace);
+          ED.bgFace = face;
+          ED.bg = { kind: "vector", family, label: f.name };
+        } else {
+          // Bitmap font: reuse the .Fnt / .BDF importers.
+          const text = await f.text();
+          const model = /\.bdf$/i.test(f.name) ? fromBDF(text, f.name).model : fromFntText(text, f.name);
+          ED.bg = { kind: "bitmap", model, label: f.name };
+        }
+        ED.bgCache = null;
+        $("fe-bg-name").textContent = ED.bg.label;
+        const note = ED.bg.kind === "bitmap"
+          ? ensureTraceGrid(ED.bg.model.height, ED.bg.model.maxwidth)
+          : ensureTraceGrid();
+        drawGrid();
+        msg(`Trace background: ${f.name}.${note} Use Offset X/Y to line it up.`);
+      } catch (ex) { err("Background failed: " + String(ex.message || ex)); }
+    });
+    // System fonts: type any installed family name, or list them first on
+    // Chromium browsers (Local Font Access API, asks for permission).
+    const useSystemFont = (name) => {
+      name = String(name || "").replace(/"/g, "").trim();
+      if (!name) return;
+      if (ED.bgFace) { document.fonts.delete(ED.bgFace); ED.bgFace = null; }
+      ED.bg = { kind: "vector", family: name, label: name + " (system)" };
+      ED.bgCache = null;
+      $("fe-bg-sys").value = name;
+      $("fe-bg-name").textContent = ED.bg.label;
+      const note = ensureTraceGrid();
+      drawGrid();
+      msg(`Tracing ${name}.${note} If the glyph looks wrong the family may not be installed - try another name.`);
+    };
+    $("fe-bg-use").onclick = () => useSystemFont($("fe-bg-sys").value);
+    $("fe-bg-sys").addEventListener("keydown", (e) => { if (e.key === "Enter") useSystemFont($("fe-bg-sys").value); });
+    $("fe-bg-pick").onclick = async () => {
+      err(""); msg("");
+      if (!window.queryLocalFonts) { err("This browser can't list installed fonts - type the family name and press Use instead."); return; }
+      try {
+        const fonts = await window.queryLocalFonts();
+        const fams = [...new Set(fonts.map((f) => f.family))].sort((a, b) => a.localeCompare(b));
+        $("fe-bg-sys-list").innerHTML = fams.map((f) => `<option value="${esc(f)}"></option>`).join("");
+        msg(`${fams.length} installed font families - start typing in the box, then Use.`);
+      } catch (ex) { err("Listing fonts failed: " + String(ex.message || ex)); }
+    };
     $("fe-strip").addEventListener("click", (e) => {
       const b = e.target.closest("button[data-c]"); if (!b) return;
       ED.code = +b.dataset.c; drawGrid(); markStrip(); drawPreview();
@@ -565,6 +663,53 @@
     });
   }
 
+  /* ---------- trace background: a local font drawn dimmed under the
+     grid so you can trace its glyphs into the font you are editing. ---------- */
+  function bgBitmapCells(src, code, W, H, ox, oy) {
+    const out = [];
+    const cc = (src && src.cols && src.cols[code]) || [];
+    for (let x = 0; x < cc.length; x++) {
+      const v = typeof cc[x] === "bigint" ? cc[x] : BigInt(cc[x] | 0);
+      if (!v) continue;
+      for (let r = 0; r < src.height; r++) {
+        if (!(v & (1n << BigInt(r)))) continue;
+        const gx = x + ox, gy = r + oy;
+        if (gx >= 0 && gy >= 0 && gx < W && gy < H) out.push([gx, gy]);
+      }
+    }
+    return out;
+  }
+  // Vector backgrounds are drawn exactly (smooth curves, full canvas
+  // resolution) rather than snapped to cells, so tracing keeps the real shape.
+  function drawVectorBg(g, family, ch, W, H, CELL, ox, oy) {
+    g.save();
+    const setFont = (size) => { g.font = `${Math.max(1, size)}px "${family}", monospace`; };
+    // Scale so ascent+descent fills the grid height, then put the baseline
+    // at the scaled ascent so the glyph sits in the grid like the new font.
+    setFont(H * CELL);
+    let mt = g.measureText(ch);
+    const asc = mt.fontBoundingBoxAscent || mt.actualBoundingBoxAscent || H * CELL * 0.8;
+    const desc = mt.fontBoundingBoxDescent || mt.actualBoundingBoxDescent || H * CELL * 0.2;
+    if (asc + desc > 0) setFont((H * CELL) * (H * CELL) / (asc + desc));
+    mt = g.measureText(ch);
+    const asc2 = mt.fontBoundingBoxAscent || mt.actualBoundingBoxAscent || H * CELL * 0.8;
+    g.textBaseline = "alphabetic";
+    g.fillText(ch, ox * CELL, Math.round(asc2) + oy * CELL);
+    g.restore();
+  }
+  function traceCells() {
+    const b = ED.bg;
+    if (!b || b.kind !== "bitmap" || !M() || !$("fe-bg-show") || !$("fe-bg-show").checked) return null;
+    const W = M().maxwidth, H = M().height;
+    const ox = parseInt($("fe-bg-x").value || "0", 10) | 0;
+    const oy = parseInt($("fe-bg-y").value || "0", 10) | 0;
+    const key = `${ED.code}|${W}|${H}|${ox}|${oy}|${b.label}`;
+    if (ED.bgCache && ED.bgCache.key === key) return ED.bgCache.cells;
+    const cells = bgBitmapCells(b.model, ED.code, W, H, ox, oy);
+    ED.bgCache = { key, cells };
+    return cells;
+  }
+
   /* ---------- grid (smaller cells for tall fonts so the grid fits) ---------- */
   const cellSize = () => (M() && M().height > 32 ? 14 : 22);
   function drawGrid() {
@@ -575,10 +720,23 @@
     const g = cv.getContext("2d");
     g.fillStyle = "#000"; g.fillRect(0, 0, cv.width, cv.height);
     const cc = m.cols[ED.code];
-    for (let x = 0; x < m.maxwidth; x++) for (let r = 0; r < m.height; r++) {
-      g.fillStyle = (cc[x] & (1n << BigInt(r))) ? "#FFB000" : "#1a1a1a";
-      g.fillRect(x * CELL + 1, r * CELL + 1, CELL - 2, CELL - 2);
+    // empty cells first, then the trace background, then the drawn pixels
+    g.fillStyle = "#1a1a1a";
+    for (let x = 0; x < m.maxwidth; x++) for (let r = 0; r < m.height; r++)
+      if (!(cc[x] & (1n << BigInt(r)))) g.fillRect(x * CELL + 1, r * CELL + 1, CELL - 2, CELL - 2);
+    const bg = traceCells();
+    const op = parseInt(($("fe-bg-op") || {}).value || "35", 10) / 100;
+    if (bg) {
+      g.fillStyle = `rgba(77,163,255,${op})`;
+      for (const [x, r] of bg) g.fillRect(x * CELL + 1, r * CELL + 1, CELL - 2, CELL - 2);
+    } else if (ED.bg && ED.bg.kind === "vector" && $("fe-bg-show") && $("fe-bg-show").checked) {
+      g.fillStyle = `rgba(77,163,255,${op})`;
+      drawVectorBg(g, ED.bg.family, String.fromCharCode(ED.code), m.maxwidth, m.height, CELL,
+        parseInt($("fe-bg-x").value || "0", 10) | 0, parseInt($("fe-bg-y").value || "0", 10) | 0);
     }
+    g.fillStyle = "#FFB000";
+    for (let x = 0; x < m.maxwidth; x++) for (let r = 0; r < m.height; r++)
+      if (cc[x] & (1n << BigInt(r))) g.fillRect(x * CELL + 1, r * CELL + 1, CELL - 2, CELL - 2);
     // advance line
     const ax = (m.adv[ED.code] | 0) * CELL;
     g.fillStyle = "#ff4444"; g.fillRect(Math.min(ax, cv.width - 2), 0, 2, cv.height);
