@@ -2166,8 +2166,8 @@ $("btn-codes").addEventListener("click", async () => {
     const p = await api("/api/programs/" + $("codes-prog").value);
     const rows = [];
     for (const s of svcSorted(p.services)) for (const d of destSorted(s.destinations)) rows.push({ code: d.code, svc: s.number, name: d.name });
-    rows.sort((a, b) => String(a.svc || "").localeCompare(String(b.svc || ""), undefined, { numeric: true }) ||
-      String(a.code || "").localeCompare(String(b.code || ""), undefined, { numeric: true }));
+    rows.sort((a, b) => String(a.code || "").localeCompare(String(b.code || ""), undefined, { numeric: true }) ||
+      String(a.svc || "").localeCompare(String(b.svc || ""), undefined, { numeric: true }));
     $("coderows").innerHTML = rows.map((r) => `<tr><td class=kbd>${esc(r.code)}</td><td>${esc(r.svc)}</td><td>${esc(r.name)}</td></tr>`).join("");
   } catch (e) { err(String(e.message || e)); }
 });
